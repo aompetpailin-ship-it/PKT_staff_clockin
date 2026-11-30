@@ -181,8 +181,8 @@ export async function POST(request: Request) {
       },
     });
 
-    let shiftTimeStr = specificSchedule ? specificSchedule.shiftStartTime : (branch.shiftStartTime || "09:00");
-    let shiftLabel = isB4Branch ? 'กะเช้า (09:00 - 18:00)' : '';
+    let shiftTimeStr = specificSchedule ? specificSchedule.shiftStartTime : (isB4Branch ? "10:15" : (branch.shiftStartTime || "09:00"));
+    let shiftLabel = isB4Branch ? 'กะเช้า (10:15 - 18:00)' : '';
 
     if (isEveningShift) {
       shiftTimeStr = "18:00";
@@ -198,11 +198,11 @@ export async function POST(request: Request) {
     if (nowTotalMinutes > shiftTotalMinutes) {
       lateMinutes = nowTotalMinutes - shiftTotalMinutes;
       if (lateMinutes > 30) {
-        status = 'ABSENT'; // เกิน 30 นาทีขึ้นไป ถือเป็นขาดงาน (หลัง 18:30 หรือหลัง 09:30)
+        status = 'ABSENT'; // เกิน 30 นาทีขึ้นไป ถือเป็นขาดงาน (กะเช้า B4 หลัง 10:45, กะเย็น B4 หลัง 18:30)
       } else if (lateMinutes > 15) {
-        status = 'LATE';   // เกิน 15 นาทีขึ้นไป ถือเป็นมาสาย (18:16 - 18:30 หรือ 09:16 - 09:30)
+        status = 'LATE';   // เกิน 15 นาทีขึ้นไป ถือเป็นมาสาย (กะเช้า B4 10:31 - 10:45, กะเย็น B4 18:16 - 18:30)
       } else {
-        status = 'ON_TIME'; // อนุโลม 15 นาทีแรก ถือว่าตรงเวลา (ไม่เกิน 18:15 หรือไม่เกิน 09:15)
+        status = 'ON_TIME'; // อนุโลม 15 นาทีแรก ถือว่าตรงเวลา (กะเช้า B4 ถึง 10:30, กะเย็น B4 ถึง 18:15)
       }
     }
 
