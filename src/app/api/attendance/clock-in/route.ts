@@ -147,23 +147,31 @@ export async function POST(request: Request) {
     const dayOfWeek = dayOfWeekMap[thaiDayStr] !== undefined ? dayOfWeekMap[thaiDayStr] : now.getDay();
 
     // Check if active clock-in exists for today
+    // 1. Check if employee already has an unclosed attendance today or from previous shift
     const existing = await prisma.attendance.findFirst({
       where: {
         employeeId: employee.id,
-        dateStr,
         clockOutAt: null,
       },
+      orderBy: { clockInAt: 'desc' },
     });
 
     if (existing) {
       return NextResponse.json({
         success: false,
-        error: 'ท่านได้ลงเวลาเข้างานไว้แล้วในวันนี้ และยังไม่ได้ลงเวลาออกงาน',
+        error: 'ท่านมีรายการเข้างานที่ยังไม่ได้ลงเวลาออกงาน กรุณากดลงเวลาออกงานก่อน',
         attendance: existing,
       }, { status: 400 });
     }
 
-    // 2. Determine Shift Start Time (Specific Day Schedule vs Default Branch Shift)
+    // 2. Determine Shift Start Time & Shift Type
+    const { hour: nowThaiHour, minute: nowThaiMin } = getThaiHourAndMinute(now);
+    const nowTotalMinutes = nowThaiHour * 60 + nowThaiMin;
+
+    const isB4Branch = branch.code === 'B4' || branch.name?.includes('B4') || branch.name?.includes('Pinklao');
+    // For Branch B4: Evening shift starts at 18:00 (clock-in window starts from 15:00 onwards)
+    const isEveningShift = isB4Branch && nowThaiHour >= 15;
+
     const specificSchedule = await prisma.branchSchedule.findUnique({
       where: {
         branchId_dayOfWeek: {
@@ -173,12 +181,16 @@ export async function POST(request: Request) {
       },
     });
 
-    const shiftTimeStr = specificSchedule ? specificSchedule.shiftStartTime : (branch.shiftStartTime || "09:00");
-    const [shiftHour, shiftMin] = shiftTimeStr.split(':').map(Number);
+    let shiftTimeStr = specificSchedule ? specificSchedule.shiftStartTime : (branch.shiftStartTime || "09:00");
+    let shiftLabel = isB4Branch ? 'กะเช้า (09:00 - 18:00)' : '';
 
+    if (isEveningShift) {
+      shiftTimeStr = "18:00";
+      shiftLabel = 'กะเย็น (18:00 - 02:00)';
+    }
+
+    const [shiftHour, shiftMin] = shiftTimeStr.split(':').map(Number);
     const shiftTotalMinutes = shiftHour * 60 + shiftMin;
-    const { hour: nowThaiHour, minute: nowThaiMin } = getThaiHourAndMinute(now);
-    const nowTotalMinutes = nowThaiHour * 60 + nowThaiMin;
 
     let lateMinutes = 0;
     let status = 'ON_TIME';
@@ -186,17 +198,24 @@ export async function POST(request: Request) {
     if (nowTotalMinutes > shiftTotalMinutes) {
       lateMinutes = nowTotalMinutes - shiftTotalMinutes;
       if (lateMinutes > 30) {
-        status = 'ABSENT'; // เกิน 30 นาทีขึ้นไป ถือเป็นขาดงาน
+        status = 'ABSENT'; // เกิน 30 นาทีขึ้นไป ถือเป็นขาดงาน (หลัง 18:30 หรือหลัง 09:30)
       } else if (lateMinutes > 15) {
-        status = 'LATE';   // เกิน 15 นาทีขึ้นไป ถือเป็นมาสาย
+        status = 'LATE';   // เกิน 15 นาทีขึ้นไป ถือเป็นมาสาย (18:16 - 18:30 หรือ 09:16 - 09:30)
       } else {
-        status = 'ON_TIME'; // อนุโลม 15 นาทีแรก ถือว่าตรงเวลา
+        status = 'ON_TIME'; // อนุโลม 15 นาทีแรก ถือว่าตรงเวลา (ไม่เกิน 18:15 หรือไม่เกิน 09:15)
       }
     }
 
     const methodLabel = verificationMethod === 'PIN_CODE' ? '🔑 ยืนยันด้วยรหัส PIN (ล็อกเครื่อง)' : verificationMethod === 'MANAGER_OVERRIDE' ? '👤 ผู้จัดการลงเวลาแทน' : '🔑 ยืนยันด้วยรหัส PIN (ล็อกเครื่อง)';
 
     const statusLabel = status === 'ABSENT' ? `🛑 ขาดงาน (สายเกิน 30 นาที - สาย ${lateMinutes} นาที)` : status === 'LATE' ? `⚠️ มาสาย ${lateMinutes} นาที` : '✅ ตรงเวลา';
+
+    // Prepare Notes with Shift tag
+    const noteParts: string[] = [];
+    if (shiftLabel) noteParts.push(shiftLabel);
+    if (notes) noteParts.push(notes);
+    if (sharedDeviceOwnerName) noteParts.push(`ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName}`);
+    const finalNotes = noteParts.length > 0 ? noteParts.join(' | ') : null;
 
     // Save Attendance Record
     const attendance = await prisma.attendance.create({
@@ -213,9 +232,7 @@ export async function POST(request: Request) {
         distanceMeters: geofenceResult.distanceMeters,
         lateMinutes,
         status,
-        notes: sharedDeviceOwnerName
-          ? (notes ? `${notes} | ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName}` : `ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName}`)
-          : notes || null,
+        notes: finalNotes,
       },
       include: {
         employee: true,
@@ -227,7 +244,7 @@ export async function POST(request: Request) {
 
     // Option 1 Quota Saver: Send LINE Notification for Late / Absent OR Shared Device usage
     if (status === 'LATE' || status === 'ABSENT' || lateMinutes > 15 || sharedDeviceOwnerName) {
-      let lineMsg = `🚨 [ร้านผมขอทอด] แจ้งเตือนเข้างาน!\n👤 พนักงาน: ${employee.fullName} (${employee.nickname || 'พนักงาน'})\n🏪 สาขา: ${branch.name}\n⏰ เวลา: ${thaiFormattedTime} น.\n📌 สถานะ: ${statusLabel}\n🔐 วิธียืนยัน: ${methodLabel}`;
+      let lineMsg = `🚨 [ร้านผมขอทอด] แจ้งเตือนเข้างาน!\n👤 พนักงาน: ${employee.fullName} (${employee.nickname || 'พนักงาน'})\n🏪 สาขา: ${branch.name}${shiftLabel ? ` [${shiftLabel}]` : ''}\n⏰ เวลา: ${thaiFormattedTime} น.\n📌 สถานะ: ${statusLabel}\n🔐 วิธียืนยัน: ${methodLabel}`;
       if (sharedDeviceOwnerName) {
         lineMsg += `\n📱 หมายเหตุ: ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName} (ยืนยัน PIN ถูกต้อง)`;
       }

@@ -11,23 +11,42 @@ export async function GET(request: Request) {
     const dateStr = searchParams.get('dateStr');
     const monthYear = searchParams.get('monthYear'); // e.g. "2026-08"
 
-    const where: any = {};
-    if (branchId) where.branchId = branchId;
-    if (employeeId) where.employeeId = employeeId;
-    if (dateStr) {
-      where.dateStr = dateStr;
-    } else if (monthYear) {
-      where.dateStr = { startsWith: monthYear };
-    }
+    let logs;
+    if (employeeId && dateStr) {
+      // Include logs for dateStr PLUS any currently unclosed shifts (e.g. overnight shift clocked in yesterday)
+      logs = await prisma.attendance.findMany({
+        where: {
+          employeeId,
+          OR: [
+            { dateStr },
+            { clockOutAt: null },
+          ],
+        },
+        include: {
+          employee: true,
+          branch: true,
+        },
+        orderBy: { clockInAt: 'desc' },
+      });
+    } else {
+      const where: any = {};
+      if (branchId) where.branchId = branchId;
+      if (employeeId) where.employeeId = employeeId;
+      if (dateStr) {
+        where.dateStr = dateStr;
+      } else if (monthYear) {
+        where.dateStr = { startsWith: monthYear };
+      }
 
-    const logs = await prisma.attendance.findMany({
-      where,
-      include: {
-        employee: true,
-        branch: true,
-      },
-      orderBy: { clockInAt: 'desc' },
-    });
+      logs = await prisma.attendance.findMany({
+        where,
+        include: {
+          employee: true,
+          branch: true,
+        },
+        orderBy: { clockInAt: 'desc' },
+      });
+    }
 
     return NextResponse.json({ success: true, logs });
   } catch (error: any) {
