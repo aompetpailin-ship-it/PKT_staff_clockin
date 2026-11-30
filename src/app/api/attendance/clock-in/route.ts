@@ -182,11 +182,11 @@ export async function POST(request: Request) {
     });
 
     let shiftTimeStr = specificSchedule ? specificSchedule.shiftStartTime : (isB4Branch ? "10:15" : (branch.shiftStartTime || "09:00"));
-    let shiftLabel = isB4Branch ? 'กะเช้า (10:15 - 18:00)' : '';
+    let shiftLabel = isB4Branch ? 'กะเช้า (เริ่ม 10:15 น.)' : '';
 
     if (isEveningShift) {
       shiftTimeStr = "18:00";
-      shiftLabel = 'กะเย็น (18:00 - 02:00)';
+      shiftLabel = 'กะเย็น (เริ่ม 18:00 น.)';
     }
 
     const [shiftHour, shiftMin] = shiftTimeStr.split(':').map(Number);
