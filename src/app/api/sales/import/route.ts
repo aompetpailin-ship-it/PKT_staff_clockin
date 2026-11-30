@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { calculateDailySalesBonus } from '@/lib/bonusEngine';
 
+export const maxDuration = 60;
+
 function normalizeDateStr(rawDate: string): string {
   const clean = rawDate.trim().replace(/\//g, '-');
   const parts = clean.split('-');
@@ -26,10 +28,6 @@ function normalizeDateStr(rawDate: string): string {
 
 /**
  * Bulk Sales Import API from CSV data or Google Sheets copy-paste format.
- * Format expected (header optional):
- * date,branchCode,totalSales
- * 2026-08-20,B1,22000
- * 2026-08-20,B2,30000
  */
 export async function POST(request: Request) {
   try {
@@ -44,13 +42,19 @@ export async function POST(request: Request) {
         dateStr: normalizeDateStr(r.dateStr),
       }));
     } else if (typeof csvText === 'string') {
-      // Parse CSV or TSV lines
       const lines = csvText.split(/\r?\n/).filter((line) => line.trim().length > 0);
       
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
-        // Skip header line if present
-        if (i === 0 && (line.toLowerCase().includes('date') || line.toLowerCase().includes('branch'))) {
+        // Skip header line if present (Supports English and Thai headers)
+        if (
+          i === 0 &&
+          (line.toLowerCase().includes('date') ||
+            line.toLowerCase().includes('branch') ||
+            line.includes('วัน') ||
+            line.includes('สาขา') ||
+            line.includes('ยอด'))
+        ) {
           continue;
         }
 
@@ -83,108 +87,137 @@ export async function POST(request: Request) {
     // Fetch all branches for code / name mapping
     const branches = await prisma.branch.findMany();
 
-    const results = [];
+    const results: any[] = [];
     let successCount = 0;
     let failCount = 0;
 
-    for (const item of itemsToProcess) {
-      // Find branch by code or name
-      const targetBranch = branches.find(
-        (b) =>
-          b.code.toLowerCase() === item.branchCodeOrName.toLowerCase() ||
-          b.name.toLowerCase().includes(item.branchCodeOrName.toLowerCase())
-      );
+    // Process in parallel chunks of 10 to prevent serverless timeout
+    const CHUNK_SIZE = 10;
+    for (let i = 0; i < itemsToProcess.length; i += CHUNK_SIZE) {
+      const chunk = itemsToProcess.slice(i, i + CHUNK_SIZE);
 
-      if (!targetBranch) {
-        results.push({
-          dateStr: item.dateStr,
-          branchCodeOrName: item.branchCodeOrName,
-          status: 'FAIL',
-          reason: `ไม่พบสาขารหัส/ชื่อ "${item.branchCodeOrName}" ในระบบ`,
-        });
-        failCount++;
-        continue;
-      }
+      await Promise.all(
+        chunk.map(async (item) => {
+          const targetBranch = branches.find(
+            (b) =>
+              b.code.toLowerCase() === item.branchCodeOrName.toLowerCase() ||
+              b.name.toLowerCase().includes(item.branchCodeOrName.toLowerCase())
+          );
 
-      // Upsert DailySales
-      const dailySales = await prisma.dailySales.upsert({
-        where: {
-          branchId_dateStr: {
-            branchId: targetBranch.id,
-            dateStr: item.dateStr,
-          },
-        },
-        update: {
-          totalSales: item.totalSales,
-          recordedBy: 'CSV_IMPORT',
-        },
-        create: {
-          branchId: targetBranch.id,
-          dateStr: item.dateStr,
-          totalSales: item.totalSales,
-          recordedBy: 'CSV_IMPORT',
-        },
-      });
+          if (!targetBranch) {
+            results.push({
+              dateStr: item.dateStr,
+              branchCodeOrName: item.branchCodeOrName,
+              status: 'FAIL',
+              reason: `ไม่พบสาขารหัส/ชื่อ "${item.branchCodeOrName}" ในระบบ`,
+            });
+            failCount++;
+            return;
+          }
 
-      // Find staff who clocked in at this branch on this date
-      const attendances = await prisma.attendance.findMany({
-        where: {
-          branchId: targetBranch.id,
-          dateStr: item.dateStr,
-        },
-        include: {
-          employee: true,
-        },
-      });
-
-      const empMap = new Map();
-      for (const att of attendances) {
-        if (!empMap.has(att.employeeId)) {
-          empMap.set(att.employeeId, att.employee);
-        }
-      }
-      const workingStaff = Array.from(empMap.values());
-      const fullTimeStaff = workingStaff.filter((emp) => emp.employmentType !== 'PART_TIME');
-      const fullTimeCount = fullTimeStaff.length;
-
-      // Calculate Bonus based strictly on Full Time staff count
-      const bonusResult = calculateDailySalesBonus(item.totalSales, fullTimeCount);
-
-      // Clear previous payouts
-      await prisma.bonusPayout.deleteMany({
-        where: { dailySalesId: dailySales.id },
-      });
-
-      const payouts = [];
-      if (bonusResult.isQualified && bonusResult.bonusPerPerson > 0) {
-        for (const emp of fullTimeStaff) {
-          const p = await prisma.bonusPayout.create({
-            data: {
-              dailySalesId: dailySales.id,
-              employeeId: emp.id,
+          // Upsert DailySales
+          const dailySales = await prisma.dailySales.upsert({
+            where: {
+              branchId_dateStr: {
+                branchId: targetBranch.id,
+                dateStr: item.dateStr,
+              },
+            },
+            update: {
+              totalSales: item.totalSales,
+              recordedBy: 'CSV_IMPORT',
+            },
+            create: {
               branchId: targetBranch.id,
               dateStr: item.dateStr,
-              amount: bonusResult.bonusPerPerson,
-              reason: bonusResult.reason,
+              totalSales: item.totalSales,
+              recordedBy: 'CSV_IMPORT',
             },
-            include: { employee: true },
           });
-          payouts.push(p);
-        }
-      }
 
-      results.push({
-        dateStr: item.dateStr,
-        branchName: targetBranch.name,
-        totalSales: item.totalSales,
-        workingStaffCount: workingStaff.length,
-        bonusPerPerson: bonusResult.bonusPerPerson,
-        totalBonusPool: bonusResult.totalBonusPool,
-        reason: bonusResult.reason,
-        status: 'SUCCESS',
-        payoutsCount: payouts.length,
-      });
-      successCount++;
+          // Fetch attendance and leaves on this date
+          const [attendances, leavesOnDate] = await Promise.all([
+            prisma.attendance.findMany({
+              where: {
+                branchId: targetBranch.id,
+                dateStr: item.dateStr,
+              },
+              include: { employee: true },
+            }),
+            prisma.leaveRecord.findMany({
+              where: { dateStr: item.dateStr },
+            }),
+          ]);
+
+          const halfDayLeaveEmpIds = new Set(
+            leavesOnDate
+              .filter(
+                (l) =>
+                  l.leaveType === 'HALF_DAY_MORNING' ||
+                  l.leaveType === 'HALF_DAY_AFTERNOON' ||
+                  l.leaveType?.includes('HALF_DAY')
+              )
+              .map((l) => l.employeeId)
+          );
+
+          // Identify Full-Time staff who worked full shift
+          const fullTimeStaff: any[] = [];
+          for (const att of attendances) {
+            if (!att.employee || att.employee.employmentType === 'PART_TIME') continue;
+            const isHalfDay =
+              att.status === 'COVER_SHIFT' ||
+              att.status === 'HALF_DAY' ||
+              halfDayLeaveEmpIds.has(att.employeeId) ||
+              att.notes?.includes('ฉุกเฉิน') ||
+              att.notes?.includes('เข้ากะแทน') ||
+              att.notes?.includes('มาบ่าย');
+
+            if (!isHalfDay) {
+              if (!fullTimeStaff.some((e) => e.id === att.employeeId)) {
+                fullTimeStaff.push(att.employee);
+              }
+            }
+          }
+
+          const fullTimeCount = fullTimeStaff.length;
+          const bonusResult = calculateDailySalesBonus(item.totalSales, fullTimeCount);
+
+          // Clear previous payouts
+          await prisma.bonusPayout.deleteMany({
+            where: { dailySalesId: dailySales.id },
+          });
+
+          const payouts = [];
+          if (bonusResult.isQualified && bonusResult.bonusPerPerson > 0) {
+            for (const emp of fullTimeStaff) {
+              const p = await prisma.bonusPayout.create({
+                data: {
+                  dailySalesId: dailySales.id,
+                  employeeId: emp.id,
+                  branchId: targetBranch.id,
+                  dateStr: item.dateStr,
+                  amount: bonusResult.bonusPerPerson,
+                  reason: bonusResult.reason,
+                },
+              });
+              payouts.push(p);
+            }
+          }
+
+          results.push({
+            dateStr: item.dateStr,
+            branchName: targetBranch.name,
+            totalSales: item.totalSales,
+            workingStaffCount: attendances.length,
+            bonusPerPerson: bonusResult.bonusPerPerson,
+            totalBonusPool: bonusResult.totalBonusPool,
+            reason: bonusResult.reason,
+            status: 'SUCCESS',
+            payoutsCount: payouts.length,
+          });
+          successCount++;
+        })
+      );
     }
 
     return NextResponse.json({
