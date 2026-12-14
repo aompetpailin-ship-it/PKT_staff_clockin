@@ -5,6 +5,7 @@ import { buildDailySummaryFlexMessages } from '@/lib/line/flex/dailySales';
 import { buildMoMReportFlexMessages } from '@/lib/line/flex/momReport';
 import {
   buildCelebrationCarousel,
+  CELEBRATION_THEMES,
   createCelebrationBubble,
   detectNewHighRecords,
   partitionNewHighsForAudience,
@@ -125,10 +126,21 @@ describe('LINE Flex Message Isolation, Batching & Bug Fixes', () => {
     expect((partnerCarousel?.contents as { type: string }).type).toBe('carousel');
     expect((partnerCarousel?.contents as { contents: unknown[] }).contents).toHaveLength(2);
 
-    // Theme 3 typo removed
+    // Theme 3 typo removed & all 10 celebration themes render valid Flex Bubbles
     const championJson = JSON.stringify(createCelebrationBubble(newHighs[0], 'champion'));
     expect(championJson).not.toContain('HEAVYWEIGHT CHAMP');
     expect(championJson).not.toContain('3 จาก 4');
+
+    expect(CELEBRATION_THEMES).toHaveLength(10);
+    for (const theme of CELEBRATION_THEMES) {
+      const bubble = createCelebrationBubble(newHighs[2], theme, 0);
+      expect(bubble.type).toBe('bubble');
+      const json = JSON.stringify(bubble);
+      expect(json).toContain('สาขาปิ่นเกล้า');
+      expect(json).toContain('25,000 ฿');
+      expect(json).toContain('22,000 ฿');
+      expect(json).toContain('+3,000 ฿');
+    }
 
     // Editing same day without beating prior same-day total must NOT re-trigger New High
     const reEditHighs = detectNewHighRecords(
