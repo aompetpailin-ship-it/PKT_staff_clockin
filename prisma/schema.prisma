@@ -71,9 +71,13 @@ model Employee {
   employmentType String    @default("FULL_TIME") // FULL_TIME, PART_TIME
   homeBranchId   String
   canRoam        Boolean   @default(true)
-  isActive       Boolean   @default(true)
-  hiredAt        DateTime?
-  avatarUrl      String?
+  isActive               Boolean   @default(true)
+  hiredAt                DateTime?
+  shiftProfile           String    @default("BRANCH_DEFAULT") // BRANCH_DEFAULT, MORNING, EVENING, SPLIT_SHIFT
+  customShiftStartTime   String?                              // e.g. "17:00" (evening) or "11:00" (split morning prep)
+  customEveningStartTime String?                              // e.g. "18:00" (split evening main shift)
+  morningPrepExemptLate  Boolean   @default(false)            // true => morning prep shift does not count as late
+  avatarUrl              String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 

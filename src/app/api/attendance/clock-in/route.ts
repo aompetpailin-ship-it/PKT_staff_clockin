@@ -10,6 +10,11 @@ import {
   acquireBranchDateLock,
   recalculateDailyBonus,
 } from '@/lib/payroll/recalculateDailyBonus';
+import {
+  computeAutoCloseTimestamp,
+  resolveShiftEvaluation,
+  shouldAutoCloseStaleShift,
+} from '@/lib/shiftResolver';
 
 export const dynamic = 'force-dynamic';
 
@@ -203,57 +208,22 @@ export async function POST(request: Request) {
     const { hour: nowThaiHour, minute: nowThaiMin } = getThaiHourAndMinute(now);
     const nowTotalMinutes = nowThaiHour * 60 + nowThaiMin;
 
-    // 6. Determine shift start time from DB branch config + BranchSchedule
+    // 6. Determine shift start time & punctuality via unified per-employee + per-branch resolver
     const specificSchedule = await prisma.branchSchedule.findUnique({
       where: {
         branchId_dayOfWeek: { branchId, dayOfWeek },
       },
     });
 
-    const isB4Fallback =
-      branch.slug === 'pinklao' ||
-      branch.code === 'B4' ||
-      branch.name.includes('B4') ||
-      branch.name.includes('Pinklao');
+    const shiftEval = resolveShiftEvaluation({
+      employee,
+      branch,
+      specificScheduleStartTime: specificSchedule?.shiftStartTime ?? null,
+      nowThaiHour,
+      nowThaiMinute: nowThaiMin,
+    });
 
-    const eveningCutoffHour =
-      branch.eveningShiftCutoffHour ?? (isB4Fallback ? 15 : null);
-    const eveningStartTime =
-      branch.eveningShiftStartTime ?? (isB4Fallback ? '18:00' : null);
-
-    const isEveningShift =
-      eveningCutoffHour !== null &&
-      eveningStartTime !== null &&
-      nowThaiHour >= eveningCutoffHour;
-
-    let shiftTimeStr = specificSchedule
-      ? specificSchedule.shiftStartTime
-      : branch.shiftStartTime || (isB4Fallback ? '10:15' : '09:00');
-    let shiftLabel = isB4Fallback ? `กะเช้า (เริ่ม ${shiftTimeStr} น.)` : '';
-
-    if (isEveningShift && eveningStartTime) {
-      shiftTimeStr = eveningStartTime;
-      shiftLabel = `กะเย็น (เริ่ม ${eveningStartTime} น.)`;
-    }
-
-    const [shiftHour, shiftMin] = shiftTimeStr.split(':').map(Number);
-    const shiftTotalMinutes = shiftHour * 60 + shiftMin;
-
-    const lateGraceMins = branch.lateGraceMins ?? 15;
-    const absentCutoffMins = branch.absentCutoffMins ?? 30;
-
-    let lateMinutes = 0;
-    let status = 'ON_TIME';
-    if (nowTotalMinutes > shiftTotalMinutes) {
-      lateMinutes = nowTotalMinutes - shiftTotalMinutes;
-      if (lateMinutes > absentCutoffMins) {
-        status = 'ABSENT';
-      } else if (lateMinutes > lateGraceMins) {
-        status = 'LATE';
-      } else {
-        status = 'ON_TIME';
-      }
-    }
+    const { shiftLabel, shiftType, lateMinutes, status, absentCutoffMins } = shiftEval;
 
     const methodLabel =
       effectiveVerificationMethod === 'LIFF_ID_TOKEN'
@@ -261,29 +231,48 @@ export async function POST(request: Request) {
         : '🔑 ยืนยันด้วยรหัส PIN (ล็อกเครื่อง)';
 
     const statusLabel =
-      status === 'ABSENT'
+      shiftEval.isExemptPrep
+        ? '✅ ตรงเวลา (กะเช้าเตรียมของ - ไม่นับสาย)'
+        : status === 'ABSENT'
         ? `🛑 ขาดงาน (สายเกิน ${absentCutoffMins} นาที - สาย ${lateMinutes} นาที)`
         : status === 'LATE'
         ? `⚠️ มาสาย ${lateMinutes} นาที`
         : '✅ ตรงเวลา';
 
-    // 7. Execute device check, open-shift guard, Attendance create, and transactional Bonus recalc atomically
+    // 7. Execute device check, cross-midnight/stale open-shift guard, Attendance create, and transactional Bonus recalc atomically
     let sharedDeviceOwnerName = '';
 
     const txResult = await prisma.$transaction(async (tx) => {
       await acquireBranchDateLock(tx, branch.id, dateStr);
 
-      // Check existing unclosed attendance
-      const existingOpen = await tx.attendance.findFirst({
+      // Check existing unclosed attendance (supports cross-midnight shifts & auto-closes stale >=16h shifts)
+      const openShifts = await tx.attendance.findMany({
         where: {
           employeeId: employee.id,
           clockOutAt: null,
         },
+        include: {
+          branch: {
+            select: { id: true, code: true, name: true, displayNameTh: true },
+          },
+        },
         orderBy: { clockInAt: 'desc' },
       });
 
-      if (existingOpen) {
-        return { conflictOpen: existingOpen } as const;
+      for (const openShift of openShifts) {
+        if (!shouldAutoCloseStaleShift(openShift.clockInAt, now)) {
+          return { conflictOpen: openShift } as const;
+        }
+        // Stale shift >= 16h old (forgotten clock-out from previous day): auto-close safely
+        const autoOutAt = computeAutoCloseTimestamp(openShift.clockInAt, now);
+        const existingNotes = openShift.notes ? `${openShift.notes} | ` : '';
+        await tx.attendance.update({
+          where: { id: openShift.id },
+          data: {
+            clockOutAt: autoOutAt,
+            notes: `${existingNotes}[ปิดกะอัตโนมัติ: ลืมลงเวลาออก]`,
+          },
+        });
       }
 
       // Device binding & shared device detection (awaited inside transaction)
@@ -328,7 +317,7 @@ export async function POST(request: Request) {
           clockInAt: now,
           clockInPhotoUrl: photoUrl || null,
           verificationMethod: effectiveVerificationMethod,
-          shiftType: 'FULL_DAY',
+          shiftType,
           deviceId: deviceId || null,
           clockInLat: latitude,
           clockInLng: longitude,
@@ -370,10 +359,17 @@ export async function POST(request: Request) {
     });
 
     if (txResult.conflictOpen) {
+      const openTimeStr = new Date(txResult.conflictOpen.clockInAt).toLocaleTimeString('th-TH', {
+        timeZone: 'Asia/Bangkok',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const openBranchName =
+        txResult.conflictOpen.branch?.displayNameTh || txResult.conflictOpen.branch?.name || '';
       return NextResponse.json(
         {
           success: false,
-          error: 'ท่านมีรายการเข้างานที่ยังไม่ได้ลงเวลาออกงาน กรุณากดลงเวลาออกงานก่อน',
+          error: `ท่านกำลังอยู่ในกะงาน (เข้างานวันที่ ${txResult.conflictOpen.dateStr} เวลา ${openTimeStr} น.${openBranchName ? ` ที่${openBranchName}` : ''}) กรุณากดปุ่ม "🔴 ลงเวลาออกงาน" เพื่อปิดกะก่อน`,
           attendance: txResult.conflictOpen,
         },
         { status: 400 }

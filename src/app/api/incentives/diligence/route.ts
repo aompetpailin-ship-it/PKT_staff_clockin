@@ -57,6 +57,7 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
         employeeId: true,
         branchId: true,
         dateStr: true,
+        shiftType: true,
         status: true,
         lateMinutes: true,
       },
@@ -162,6 +163,7 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
     }
 
     for (const att of attendances) {
+      if (att.shiftType === 'MORNING_PREP') continue;
       if (att.status === 'LATE' || att.lateMinutes > 15) {
         lateCount += 1;
       }
@@ -210,7 +212,7 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
       absentCount,
       emp.employmentType,
       emp.role,
-      attendances.length,
+      clockedInDateSet.size,
       firstActiveDateStr,
       halfDayLeaveCount
     );

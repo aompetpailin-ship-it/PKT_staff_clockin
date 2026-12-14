@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { getThaiDateStr } from '@/lib/dateUtils';
+import { formatShiftProfileBadge } from '@/lib/shiftResolver';
 
 export default function AdminEmployeesPage() {
   const [branches, setBranches] = useState<any[]>([]);
@@ -112,6 +113,10 @@ export default function AdminEmployeesPage() {
         canRoam: Boolean(editing.canRoam),
         isActive: Boolean(editing.isActive),
         hiredAt: editing.hiredAtDate || null,
+        shiftProfile: editing.shiftProfile || 'BRANCH_DEFAULT',
+        customShiftStartTime: editing.customShiftStartTime?.trim() || null,
+        customEveningStartTime: editing.customEveningStartTime?.trim() || null,
+        morningPrepExemptLate: Boolean(editing.morningPrepExemptLate),
       };
       if (editPin.trim()) {
         payload.pinCode = editPin.trim();
@@ -392,12 +397,24 @@ export default function AdminEmployeesPage() {
                       {emp.homeBranch?.code} {emp.homeBranch?.displayNameTh || emp.homeBranch?.name}
                     </td>
                     <td className="p-2.5">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-800 mr-1">
-                        {emp.employmentType}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800">
-                        {emp.role}
-                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-800">
+                          {emp.employmentType}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800">
+                          {emp.role}
+                        </span>
+                        {(() => {
+                          const b = formatShiftProfileBadge(emp);
+                          return (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${b.colorClass}`}
+                            >
+                              {b.label}
+                            </span>
+                          );
+                        })()}
+                      </div>
                     </td>
                     <td className="p-2.5 font-mono">
                       {emp.hiredAt ? String(emp.hiredAt).slice(0, 10) : '-'}
@@ -566,6 +583,79 @@ export default function AdminEmployeesPage() {
                   />
                   <span>เข้างานข้ามสาขาได้</span>
                 </label>
+              </div>
+              <div className="col-span-2 pt-2 border-t border-[#EBE4D8] space-y-2.5">
+                <div className="font-extrabold text-stone-800">⏰ ตั้งค่ากะเข้างานประจำตัว</div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="col-span-2">
+                    <label className="block font-bold mb-1">รูปแบบกะ (Shift Profile)</label>
+                    <select
+                      value={editing.shiftProfile || 'BRANCH_DEFAULT'}
+                      onChange={(e) =>
+                        setEditing({ ...editing, shiftProfile: e.target.value })
+                      }
+                      className="w-full p-2.5 bg-[#FAF5EF] border border-[#E5DDD4] rounded-xl font-bold"
+                    >
+                      <option value="BRANCH_DEFAULT">ตามเวลาสาขาปกติ (Default)</option>
+                      <option value="MORNING">☀️ กะเช้าเฉพาะบุคคล (Morning)</option>
+                      <option value="EVENING">🌙 กะเย็นเฉพาะบุคคล (เช่น 17:00 น.)</option>
+                      <option value="SPLIT_SHIFT">🌗 แบ่ง 2 รอบต่อวัน (Split Shift เช้า + เย็น)</option>
+                    </select>
+                  </div>
+                  {(editing.shiftProfile === 'MORNING' ||
+                    editing.shiftProfile === 'EVENING' ||
+                    editing.shiftProfile === 'SPLIT_SHIFT') && (
+                    <div>
+                      <label className="block font-bold mb-1">
+                        {editing.shiftProfile === 'EVENING'
+                          ? 'เวลาเริ่มกะเย็น (HH:MM)'
+                          : editing.shiftProfile === 'SPLIT_SHIFT'
+                          ? 'เวลารอบเช้า (HH:MM)'
+                          : 'เวลาเริ่มกะเช้า (HH:MM)'}
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={editing.shiftProfile === 'EVENING' ? '17:00' : '11:00'}
+                        value={editing.customShiftStartTime || ''}
+                        onChange={(e) =>
+                          setEditing({ ...editing, customShiftStartTime: e.target.value })
+                        }
+                        className="w-full p-2.5 bg-[#FAF5EF] border border-[#E5DDD4] rounded-xl font-mono font-bold"
+                      />
+                    </div>
+                  )}
+                  {editing.shiftProfile === 'SPLIT_SHIFT' && (
+                    <div>
+                      <label className="block font-bold mb-1">เวลารอบเย็นหลัก (HH:MM)</label>
+                      <input
+                        type="text"
+                        placeholder="18:00"
+                        value={editing.customEveningStartTime || ''}
+                        onChange={(e) =>
+                          setEditing({ ...editing, customEveningStartTime: e.target.value })
+                        }
+                        className="w-full p-2.5 bg-[#FAF5EF] border border-[#E5DDD4] rounded-xl font-mono font-bold"
+                      />
+                    </div>
+                  )}
+                  {editing.shiftProfile === 'SPLIT_SHIFT' && (
+                    <div className="col-span-2">
+                      <label className="flex items-center gap-2 font-bold cursor-pointer text-purple-900">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editing.morningPrepExemptLate)}
+                          onChange={(e) =>
+                            setEditing({
+                              ...editing,
+                              morningPrepExemptLate: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>รอบเช้าเป็นช่วงเตรียมของ (ไม่นับสาย / ไม่ตัดเบี้ยขยัน / นับสายเฉพาะรอบเย็น)</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="col-span-2">
                 <label className="block font-bold mb-1">อัปโหลดรูปโปรไฟล์ใหม่ (ไม่บังคับ)</label>

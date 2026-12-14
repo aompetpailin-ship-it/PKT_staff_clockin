@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { shouldAutoCloseStaleShift } from '@/lib/shiftResolver';
 import { calculateDistanceMeters } from '@/lib/geofence';
 
 interface Branch {
@@ -552,26 +553,61 @@ export default function StaffClockInPage() {
           </div>
         </div>
 
-        {/* Action Clock In / Clock Out Buttons */}
-        <div className="grid grid-cols-2 gap-3 pt-1">
-          <button
-            type="button"
-            onClick={handleClockIn}
-            disabled={isSubmitting || !isWithinGeofence}
-            className="w-full bg-[#10B981] hover:bg-[#059669] text-white font-bold py-3.5 px-4 rounded-2xl text-xs md:text-sm shadow-xs transition active:scale-95 disabled:opacity-40 flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            {isSubmitting ? 'กำลังบันทึก...' : '🟢 ลงเวลาเข้างาน'}
-          </button>
+        {/* Active Open Shift Banner (Prevents accidental 02:30 AM cross-midnight Clock-In) */}
+        {(() => {
+          const activeOpenShift = todayLogs.find(
+            (l) => !l.clockOutAt && !shouldAutoCloseStaleShift(l.clockInAt)
+          );
+          if (!activeOpenShift) return null;
+          const openTime = new Date(activeOpenShift.clockInAt).toLocaleTimeString('th-TH', {
+            timeZone: 'Asia/Bangkok',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+          return (
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1">
+              <div className="font-extrabold flex items-center gap-1.5">
+                <span>🟢 กำลังปฏิบัติงานอยู่ (ยังไม่ได้ลงเวลาออกงาน)</span>
+              </div>
+              <p className="text-[11px] font-medium text-amber-900">
+                เข้างานวันที่ <strong>{activeOpenShift.dateStr}</strong> เวลา <strong>{openTime} น.</strong> ที่{' '}
+                <strong>{activeOpenShift.branch?.displayNameTh || activeOpenShift.branch?.name}</strong> — เมื่อเลิกงาน กรุณากดปุ่ม <strong>🔴 ลงเวลาออกงาน</strong> ด้านล่างเพื่อปิดกะครับ
+              </p>
+            </div>
+          );
+        })()}
 
-          <button
-            type="button"
-            onClick={handleClockOut}
-            disabled={isSubmitting}
-            className="w-full bg-[#2D2A26] hover:bg-[#1E1C1A] text-white font-bold py-3.5 px-4 rounded-2xl text-xs md:text-sm shadow-xs transition active:scale-95 disabled:opacity-40 flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            🔴 ลงเวลาออกงาน
-          </button>
-        </div>
+        {/* Action Clock In / Clock Out Buttons */}
+        {(() => {
+          const hasActiveOpenShift = todayLogs.some(
+            (l) => !l.clockOutAt && !shouldAutoCloseStaleShift(l.clockInAt)
+          );
+          return (
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleClockIn}
+                disabled={isSubmitting || !isWithinGeofence || hasActiveOpenShift}
+                className="w-full bg-[#10B981] hover:bg-[#059669] text-white font-bold py-3.5 px-4 rounded-2xl text-xs md:text-sm shadow-xs transition active:scale-95 disabled:opacity-40 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {isSubmitting ? 'กำลังบันทึก...' : hasActiveOpenShift ? '🟢 อยู่ในกะงานแล้ว' : '🟢 ลงเวลาเข้างาน'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleClockOut}
+                disabled={isSubmitting}
+                className={`w-full text-white font-bold py-3.5 px-4 rounded-2xl text-xs md:text-sm shadow-xs transition active:scale-95 disabled:opacity-40 flex items-center justify-center gap-1.5 cursor-pointer ${
+                  hasActiveOpenShift
+                    ? 'bg-[#DC2626] hover:bg-[#B91C1C] ring-2 ring-red-300'
+                    : 'bg-[#2D2A26] hover:bg-[#1E1C1A]'
+                }`}
+              >
+                {hasActiveOpenShift ? '🔴 ลงเวลาออกงาน (ปิดกะ)' : '🔴 ลงเวลาออกงาน'}
+              </button>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Today Attendance Log Summary */}

@@ -22,6 +22,22 @@ const employeeUpsertSchema = z.object({
   canRoam: z.boolean().optional(),
   isActive: z.boolean().optional(),
   hiredAt: z.string().nullable().optional(),
+  shiftProfile: z.enum(['BRANCH_DEFAULT', 'MORNING', 'EVENING', 'SPLIT_SHIFT']).optional(),
+  customShiftStartTime: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'รูปแบบเวลาเริ่มกะต้องเป็น HH:MM (เช่น 17:00)')
+    .nullable()
+    .optional()
+    .or(z.literal('')),
+  customEveningStartTime: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'รูปแบบเวลาเริ่มกะเย็นต้องเป็น HH:MM (เช่น 18:00)')
+    .nullable()
+    .optional()
+    .or(z.literal('')),
+  morningPrepExemptLate: z.boolean().optional(),
   avatarUrl: z.string().max(1_000_000).nullable().optional(),
   resetDeviceBinding: z.boolean().optional(),
 });
@@ -49,6 +65,10 @@ export async function GET(request: Request) {
       canRoam: true,
       isActive: true,
       hiredAt: true,
+      shiftProfile: true,
+      customShiftStartTime: true,
+      customEveningStartTime: true,
+      morningPrepExemptLate: true,
       createdAt: true,
       updatedAt: true,
       ...(includeAvatar ? { avatarUrl: true } : {}),
@@ -150,6 +170,16 @@ export async function POST(request: Request) {
           ...(data.canRoam !== undefined ? { canRoam: data.canRoam } : {}),
           ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
           ...(parsedHiredAt !== undefined ? { hiredAt: parsedHiredAt } : {}),
+          ...(data.shiftProfile !== undefined ? { shiftProfile: data.shiftProfile } : {}),
+          ...(data.customShiftStartTime !== undefined
+            ? { customShiftStartTime: data.customShiftStartTime || null }
+            : {}),
+          ...(data.customEveningStartTime !== undefined
+            ? { customEveningStartTime: data.customEveningStartTime || null }
+            : {}),
+          ...(data.morningPrepExemptLate !== undefined
+            ? { morningPrepExemptLate: data.morningPrepExemptLate }
+            : {}),
           ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
           ...(data.resetDeviceBinding ? { boundDeviceId: null } : {}),
         },
@@ -166,6 +196,10 @@ export async function POST(request: Request) {
           canRoam: true,
           isActive: true,
           hiredAt: true,
+          shiftProfile: true,
+          customShiftStartTime: true,
+          customEveningStartTime: true,
+          morningPrepExemptLate: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -226,6 +260,16 @@ export async function POST(request: Request) {
           canRoam: data.canRoam ?? true,
           isActive: data.isActive ?? true,
           ...(parsedHiredAt !== undefined ? { hiredAt: parsedHiredAt } : {}),
+          ...(data.shiftProfile !== undefined ? { shiftProfile: data.shiftProfile } : {}),
+          ...(data.customShiftStartTime !== undefined
+            ? { customShiftStartTime: data.customShiftStartTime || null }
+            : {}),
+          ...(data.customEveningStartTime !== undefined
+            ? { customEveningStartTime: data.customEveningStartTime || null }
+            : {}),
+          ...(data.morningPrepExemptLate !== undefined
+            ? { morningPrepExemptLate: data.morningPrepExemptLate }
+            : {}),
           ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
           ...(data.resetDeviceBinding ? { boundDeviceId: null } : {}),
         },
@@ -242,6 +286,10 @@ export async function POST(request: Request) {
           canRoam: data.canRoam ?? true,
           isActive: data.isActive ?? true,
           hiredAt: parsedHiredAt ?? new Date(),
+          shiftProfile: data.shiftProfile || 'BRANCH_DEFAULT',
+          customShiftStartTime: data.customShiftStartTime || null,
+          customEveningStartTime: data.customEveningStartTime || null,
+          morningPrepExemptLate: Boolean(data.morningPrepExemptLate),
           avatarUrl: data.avatarUrl ?? null,
         },
         select: {
@@ -257,6 +305,10 @@ export async function POST(request: Request) {
           canRoam: true,
           isActive: true,
           hiredAt: true,
+          shiftProfile: true,
+          customShiftStartTime: true,
+          customEveningStartTime: true,
+          morningPrepExemptLate: true,
           createdAt: true,
           updatedAt: true,
         },
