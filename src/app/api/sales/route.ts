@@ -1,16 +1,45 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
-import { calculateDailySalesBonus } from '@/lib/bonusEngine';
-import { sendLineUnderstaffedAlert } from '@/lib/line';
+import { requireAuth } from '@/lib/auth';
+import { isValidDateStr } from '@/lib/dateUtils';
+import { toMoneyNumber } from '@/lib/money';
+import { isPayrollPeriodLocked, PayrollLockedError } from '@/lib/payroll/periodLock';
+import {
+  saveDailySales,
+  SalesValidationError,
+} from '@/lib/sales/saveDailySales';
+
+export const dynamic = 'force-dynamic';
+
+const postSalesSchema = z
+  .object({
+    branchId: z.string().uuid('รหัสสาขาไม่ถูกต้อง'),
+    dateStr: z.string().trim().refine(isValidDateStr, 'รูปแบบวันที่ไม่ถูกต้อง (YYYY-MM-DD)'),
+    channels: z.record(z.string(), z.coerce.number()).optional(),
+    totalSales: z.coerce.number().min(0).optional(),
+    staffCountOverride: z.union([z.coerce.number().int().min(0).max(50), z.null()]).optional(),
+    source: z
+      .enum(['WEB_ADMIN', 'LINE_BOT', 'MOBILE_FORM', 'CSV_IMPORT', 'MIGRATION'])
+      .optional(),
+    notes: z.string().max(500).nullable().optional(),
+  })
+  .refine(
+    (d) => d.channels !== undefined || d.totalSales !== undefined,
+    'กรุณาระบุยอดขายแยกตามช่องทาง (channels) หรือยอดขายรวม (totalSales)'
+  );
 
 export async function GET(request: Request) {
   try {
+    const auth = await requireAuth({ request, roles: ['ADMIN'] });
+    if (!auth.ok) return auth.response;
+
     const { searchParams } = new URL(request.url);
     const branchId = searchParams.get('branchId');
     const dateStr = searchParams.get('dateStr');
-    const monthYear = searchParams.get('monthYear'); // e.g. "2026-08"
+    const monthYear = searchParams.get('monthYear');
 
-    const where: any = {};
+    const where: Record<string, unknown> = {};
     if (branchId) where.branchId = branchId;
     if (dateStr) {
       where.dateStr = dateStr;
@@ -21,20 +50,91 @@ export async function GET(request: Request) {
     const dailySales = await prisma.dailySales.findMany({
       where,
       include: {
-        branch: true,
+        branch: {
+          select: {
+            id: true,
+            code: true,
+            slug: true,
+            name: true,
+            displayNameTh: true,
+          },
+        },
+        channels: {
+          select: {
+            id: true,
+            channelCode: true,
+            amount: true,
+          },
+        },
         bonusPayouts: {
           include: {
-            employee: true,
+            employee: {
+              select: {
+                id: true,
+                fullName: true,
+                nickname: true,
+                role: true,
+                employmentType: true,
+              },
+            },
           },
         },
       },
       orderBy: { dateStr: 'desc' },
     });
 
-    return NextResponse.json({ success: true, dailySales });
-  } catch (error: any) {
+    const targetMonth = dateStr ? dateStr.slice(0, 7) : monthYear;
+    const lockInfo = targetMonth
+      ? await isPayrollPeriodLocked(prisma, targetMonth, branchId)
+      : { locked: false, lock: null };
+
+    const formatted = dailySales.map((ds) => {
+      const channelMap: Record<string, number> = {};
+      for (const ch of ds.channels) {
+        channelMap[ch.channelCode] = toMoneyNumber(ch.amount);
+      }
+
+      return {
+        id: ds.id,
+        branchId: ds.branchId,
+        dateStr: ds.dateStr,
+        totalSales: toMoneyNumber(ds.totalSales),
+        recordedBy: ds.recordedBy,
+        staffCountOverride: ds.staffCountOverride,
+        source: ds.source,
+        notes: ds.notes,
+        bonusRecalcSkippedDueToLock: ds.bonusRecalcSkippedDueToLock,
+        lastBonusRecalcAt: ds.lastBonusRecalcAt,
+        createdAt: ds.createdAt,
+        updatedAt: ds.updatedAt,
+        branch: ds.branch,
+        channels: channelMap,
+        bonusPayouts: ds.bonusPayouts.map((bp) => ({
+          id: bp.id,
+          dailySalesId: bp.dailySalesId,
+          employeeId: bp.employeeId,
+          branchId: bp.branchId,
+          dateStr: bp.dateStr,
+          amount: toMoneyNumber(bp.amount),
+          reason: bp.reason,
+          employee: bp.employee,
+        })),
+      };
+    });
+
     return NextResponse.json(
-      { success: false, error: error.message },
+      {
+        success: true,
+        isPeriodLocked: lockInfo.locked,
+        lockScopeKey: lockInfo.lock?.scopeKey ?? null,
+        dailySales: formatted,
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
+  } catch (error) {
+    console.error('[GET /api/sales Error]', error);
+    return NextResponse.json(
+      { success: false, error: 'ไม่สามารถโหลดข้อมูลยอดขายได้' },
       { status: 500 }
     );
   }
@@ -42,148 +142,88 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const { branchId, dateStr, totalSales, recordedBy, staffCountOverride } = body;
+    const auth = await requireAuth({ request, roles: ['ADMIN'] });
+    if (!auth.ok) return auth.response;
 
-    if (!branchId || !dateStr || totalSales === undefined) {
+    const rawBody = await request.json().catch(() => null);
+    const parsed = postSalesSchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: 'ข้อมูลไม่ครบถ้วน (ต้องการสาขา, วันที่ และ ยอดขายรวม)' },
+        {
+          success: false,
+          error: parsed.error.issues[0]?.message || 'ข้อมูลยอดขายไม่ถูกต้อง',
+        },
         { status: 400 }
       );
     }
 
-    const salesAmount = parseFloat(totalSales);
+    const data = parsed.data;
+    const channels: Record<string, number> =
+      data.channels !== undefined
+        ? data.channels
+        : { storefront: data.totalSales ?? 0 };
 
-    // Upsert DailySales record
-    const dailySales = await prisma.dailySales.upsert({
-      where: {
-        branchId_dateStr: {
-          branchId,
-          dateStr,
+    const result = await saveDailySales({
+      branchId: data.branchId,
+      dateStr: data.dateStr,
+      channels,
+      recordedBy: auth.user.username,
+      updatedByUserId: auth.user.id,
+      staffCountOverride: data.staffCountOverride,
+      source: data.source ?? 'WEB_ADMIN',
+      notes: data.notes,
+    });
+
+    const payouts = await prisma.bonusPayout.findMany({
+      where: { dailySalesId: result.dailySales.id },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            fullName: true,
+            nickname: true,
+            role: true,
+            employmentType: true,
+          },
         },
       },
-      update: {
-        totalSales: salesAmount,
-        recordedBy: recordedBy || 'ADMIN',
-        ...(staffCountOverride !== undefined ? { staffCountOverride: staffCountOverride !== null ? Number(staffCountOverride) : null } : {}),
-      },
-      create: {
-        branchId,
-        dateStr,
-        totalSales: salesAmount,
-        recordedBy: recordedBy || 'ADMIN',
-        staffCountOverride: staffCountOverride !== undefined && staffCountOverride !== null ? Number(staffCountOverride) : null,
-      },
     });
 
-    // Fetch working staff who clocked in at this branch on this date
-    const attendances = await prisma.attendance.findMany({
-      where: {
-        branchId,
-        dateStr,
-      },
-      include: {
-        employee: true,
-      },
-    });
-
-    // Also check leaves on this date to identify half-day leaves
-    const leavesOnDate = await prisma.leaveRecord.findMany({
-      where: { dateStr },
-    });
-    const halfDayLeaveEmpIds = new Set(
-      leavesOnDate
-        .filter((l) => l.leaveType === 'HALF_DAY_MORNING' || l.leaveType === 'HALF_DAY_AFTERNOON' || l.leaveType?.includes('HALF_DAY'))
-        .map((l) => l.employeeId)
-    );
-
-    // Unique employees who worked today
-    const employeeMap = new Map();
-    for (const att of attendances) {
-      if (!employeeMap.has(att.employeeId)) {
-        employeeMap.set(att.employeeId, att.employee);
-      }
-    }
-    const workingEmployees = Array.from(employeeMap.values());
-
-    // Unique employees who worked full shift (exclude half-day leaves and emergency cover shifts from bonus)
-    const fullTimeEmployees: any[] = [];
-    for (const att of attendances) {
-      if (att.employee.employmentType === 'PART_TIME') continue;
-      const isHalfDay =
-        att.status === 'COVER_SHIFT' ||
-        att.status === 'HALF_DAY' ||
-        halfDayLeaveEmpIds.has(att.employeeId) ||
-        att.notes?.includes('ฉุกเฉิน') ||
-        att.notes?.includes('เข้ากะแทน') ||
-        att.notes?.includes('มาบ่าย');
-
-      if (!isHalfDay) {
-        if (!fullTimeEmployees.some((e) => e.id === att.employeeId)) {
-          fullTimeEmployees.push(att.employee);
-        }
-      }
-    }
-    const autoFullTimeStaffCount = fullTimeEmployees.length;
-    const fullTimeStaffCount =
-      dailySales.staffCountOverride !== null && dailySales.staffCountOverride !== undefined
-        ? dailySales.staffCountOverride
-        : autoFullTimeStaffCount;
-
-    // Calculate Bonus using Bonus Engine based strictly on Full Time staff count
-    const bonusResult = calculateDailySalesBonus(salesAmount, fullTimeStaffCount);
-
-    // Clear previous bonus payouts for this dailySales record
-    await prisma.bonusPayout.deleteMany({
-      where: { dailySalesId: dailySales.id },
-    });
-
-    // If qualified and bonus > 0, generate payout records ONLY for FULL TIME staff
-    const createdPayouts = [];
-    if (bonusResult.isQualified && bonusResult.bonusPerPerson > 0) {
-      for (const emp of fullTimeEmployees) {
-        const payout = await prisma.bonusPayout.create({
-          data: {
-            dailySalesId: dailySales.id,
-            employeeId: emp.id,
-            branchId,
-            dateStr,
-            amount: bonusResult.bonusPerPerson,
-            reason: bonusResult.reason,
-          },
-          include: {
-            employee: true,
-          },
-        });
-        createdPayouts.push(payout);
-      }
-    }
-
-    // Trigger LINE Alert if understaffed (actual staff less than tier threshold)
-    if (bonusResult.matchedTierReqStaff && fullTimeStaffCount < bonusResult.matchedTierReqStaff) {
-      const branchObj = await prisma.branch.findUnique({ where: { id: branchId } });
-      sendLineUnderstaffedAlert({
-        branchName: branchObj?.name || 'ไม่ทราบสาขา',
-        dateStr,
-        actualStaffCount: fullTimeStaffCount,
-        minRequiredStaff: bonusResult.matchedTierReqStaff,
-        salesAmount,
-        reason: bonusResult.reason,
-      }).catch((err) => console.error('[LINE Alert Error]', err));
-    }
+    const message = result.bonusSkippedDueToLock
+      ? 'บันทึกยอดขายและอัปเดต P&L เรียบร้อยแล้ว (งวดเงินเดือนถูกล็อก: ระบบข้ามการคำนวณโบนัสใหม่เพื่อไม่กระทบยอดที่จ่ายไปแล้ว)'
+      : 'บันทึกยอดขาย อัปเดต P&L และประมวลผลโบนัสประจำวันเรียบร้อยแล้ว';
 
     return NextResponse.json({
       success: true,
-      message: 'บันทึกยอดขายและประมวลผลโบนัสประจำวันเรียบร้อยแล้ว',
-      dailySales,
-      bonusResult,
-      workingStaffCount: workingEmployees.length,
-      fullTimeStaffCount,
-      payouts: createdPayouts,
+      message,
+      ...result,
+      payouts: payouts.map((p) => ({
+        id: p.id,
+        dailySalesId: p.dailySalesId,
+        employeeId: p.employeeId,
+        branchId: p.branchId,
+        dateStr: p.dateStr,
+        amount: toMoneyNumber(p.amount),
+        reason: p.reason,
+        employee: p.employee,
+      })),
     });
-  } catch (error: any) {
+  } catch (error) {
+    if (error instanceof SalesValidationError) {
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: error.statusCode }
+      );
+    }
+    if (error instanceof PayrollLockedError) {
+      return NextResponse.json(
+        { success: false, error: error.message, code: 'PAYROLL_LOCKED', monthYear: error.monthYear },
+        { status: 409 }
+      );
+    }
+    console.error('[POST /api/sales Error]', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'ไม่สามารถบันทึกยอดขายได้' },
       { status: 500 }
     );
   }

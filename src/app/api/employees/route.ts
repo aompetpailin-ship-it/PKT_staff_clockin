@@ -1,33 +1,93 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { hashPassword, requireAuth } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
+const employeeUpsertSchema = z.object({
+  id: z.string().uuid().optional(),
+  lineUserId: z.string().trim().min(1).max(128).optional(),
+  fullName: z.string().trim().min(1).max(120).optional(),
+  nickname: z.string().trim().max(60).nullable().optional(),
+  phone: z.string().trim().max(30).nullable().optional(),
+  pinCode: z
+    .string()
+    .trim()
+    .regex(/^\d{4,6}$/, 'รหัส PIN ต้องเป็นตัวเลข 4-6 หลัก')
+    .optional(),
+  role: z.enum(['STAFF', 'MANAGER', 'ADMIN']).optional(),
+  employmentType: z.enum(['FULL_TIME', 'PART_TIME']).optional(),
+  homeBranchId: z.string().uuid().optional(),
+  canRoam: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  hiredAt: z.string().nullable().optional(),
+  avatarUrl: z.string().max(1_000_000).nullable().optional(),
+  resetDeviceBinding: z.boolean().optional(),
+});
+
 export async function GET(request: Request) {
   try {
+    const auth = await requireAuth({ request, roles: ['ADMIN'] });
+    if (!auth.ok) return auth.response;
+
     const { searchParams } = new URL(request.url);
+    const includeInactive = searchParams.get('includeInactive') === '1';
+    const includeAvatar = searchParams.get('includeAvatar') === '1';
     const lineUserId = searchParams.get('lineUserId');
+
+    const selectFields = {
+      id: true,
+      lineUserId: true,
+      fullName: true,
+      nickname: true,
+      phone: true,
+      boundDeviceId: true,
+      role: true,
+      employmentType: true,
+      homeBranchId: true,
+      canRoam: true,
+      isActive: true,
+      hiredAt: true,
+      createdAt: true,
+      updatedAt: true,
+      ...(includeAvatar ? { avatarUrl: true } : {}),
+      homeBranch: {
+        select: {
+          id: true,
+          code: true,
+          slug: true,
+          name: true,
+          displayNameTh: true,
+        },
+      },
+    };
 
     if (lineUserId) {
       const employee = await prisma.employee.findUnique({
         where: { lineUserId },
-        include: { homeBranch: true },
+        select: selectFields,
       });
-      return NextResponse.json({ success: true, employee });
+      return NextResponse.json(
+        { success: true, employee },
+        { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
     }
 
     const employees = await prisma.employee.findMany({
-      include: { homeBranch: true },
-      orderBy: { fullName: 'asc' },
+      where: includeInactive ? {} : { isActive: true },
+      select: selectFields,
+      orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
     });
 
     return NextResponse.json(
       { success: true, employees },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );
-  } catch (error: any) {
+  } catch (error) {
+    console.error('[GET /api/employees Error]', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'ไม่สามารถโหลดข้อมูลพนักงานได้' },
       { status: 500 }
     );
   }
@@ -35,118 +95,253 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const {
-      id,
-      lineUserId,
-      fullName,
-      nickname,
-      phone,
-      pinCode,
-      role,
-      employmentType,
-      homeBranchId,
-      canRoam,
-      avatarUrl,
-      resetDeviceBinding,
-    } = body;
+    const auth = await requireAuth({ request, roles: ['ADMIN'] });
+    if (!auth.ok) return auth.response;
+
+    const rawBody = await request.json().catch(() => null);
+    const parsed = employeeUpsertSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: parsed.error.issues[0]?.message || 'ข้อมูลพนักงานไม่ถูกต้อง',
+        },
+        { status: 400 }
+      );
+    }
+
+    const data = parsed.data;
+    const parsedHiredAt =
+      data.hiredAt === undefined
+        ? undefined
+        : data.hiredAt === null || data.hiredAt === ''
+        ? null
+        : new Date(`${data.hiredAt.slice(0, 10)}T00:00:00+07:00`);
+
+    if (parsedHiredAt && isNaN(parsedHiredAt.getTime())) {
+      return NextResponse.json(
+        { success: false, error: 'รูปแบบวันที่เริ่มงาน (hiredAt) ไม่ถูกต้อง' },
+        { status: 400 }
+      );
+    }
+
+    const pinHash = data.pinCode ? await hashPassword(data.pinCode) : undefined;
 
     let employee;
+    if (data.id) {
+      const existing = await prisma.employee.findUnique({ where: { id: data.id } });
+      if (!existing) {
+        return NextResponse.json(
+          { success: false, error: 'ไม่พบข้อมูลพนักงานที่ต้องการแก้ไข' },
+          { status: 404 }
+        );
+      }
 
-    if (id) {
-      // Update existing employee
       employee = await prisma.employee.update({
-        where: { id },
+        where: { id: data.id },
         data: {
-          ...(fullName ? { fullName } : {}),
-          ...(nickname !== undefined ? { nickname } : {}),
-          ...(phone !== undefined ? { phone } : {}),
-          ...(pinCode ? { pinCode: pinCode.trim() } : {}),
-          ...(role ? { role } : {}),
-          ...(employmentType ? { employmentType } : {}),
-          ...(homeBranchId ? { homeBranchId } : {}),
-          ...(canRoam !== undefined ? { canRoam: Boolean(canRoam) } : {}),
-          ...(avatarUrl !== undefined ? { avatarUrl } : {}),
-          ...(resetDeviceBinding ? { boundDeviceId: null } : {}),
+          ...(data.fullName ? { fullName: data.fullName } : {}),
+          ...(data.nickname !== undefined ? { nickname: data.nickname } : {}),
+          ...(data.phone !== undefined ? { phone: data.phone } : {}),
+          ...(data.pinCode ? { pinCode: data.pinCode, pinHash } : {}),
+          ...(data.role ? { role: data.role } : {}),
+          ...(data.employmentType ? { employmentType: data.employmentType } : {}),
+          ...(data.homeBranchId ? { homeBranchId: data.homeBranchId } : {}),
+          ...(data.canRoam !== undefined ? { canRoam: data.canRoam } : {}),
+          ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+          ...(parsedHiredAt !== undefined ? { hiredAt: parsedHiredAt } : {}),
+          ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
+          ...(data.resetDeviceBinding ? { boundDeviceId: null } : {}),
+        },
+        select: {
+          id: true,
+          lineUserId: true,
+          fullName: true,
+          nickname: true,
+          phone: true,
+          boundDeviceId: true,
+          role: true,
+          employmentType: true,
+          homeBranchId: true,
+          canRoam: true,
+          isActive: true,
+          hiredAt: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          actorUserId: auth.user.id,
+          actorName: auth.user.username,
+          action: 'EMPLOYEE_UPDATE',
+          entityType: 'Employee',
+          entityId: employee.id,
+          branchId: employee.homeBranchId,
+          afterJson: {
+            fullName: employee.fullName,
+            role: employee.role,
+            employmentType: employee.employmentType,
+            isActive: employee.isActive,
+            resetDeviceBinding: Boolean(data.resetDeviceBinding),
+            pinChanged: Boolean(data.pinCode),
+          },
         },
       });
     } else {
-      // Create / Upsert Employee
-      let bId = homeBranchId;
-      if (!bId) {
-        const firstBranch = await prisma.branch.findFirst();
-        if (firstBranch) bId = firstBranch.id;
+      if (!data.fullName) {
+        return NextResponse.json(
+          { success: false, error: 'กรุณาระบุชื่อ-นามสกุลพนักงาน' },
+          { status: 400 }
+        );
       }
 
-      const generatedLineId = lineUserId || `LINE_EMP_${Date.now()}`;
+      let homeBranchId = data.homeBranchId;
+      if (!homeBranchId) {
+        const firstBranch = await prisma.branch.findFirst({ orderBy: { sortOrder: 'asc' } });
+        if (!firstBranch) {
+          return NextResponse.json(
+            { success: false, error: 'ไม่พบข้อมูลสาขาในระบบ' },
+            { status: 400 }
+          );
+        }
+        homeBranchId = firstBranch.id;
+      }
+
+      const pinToSet = data.pinCode || '1234';
+      const createdPinHash = pinHash || (await hashPassword(pinToSet));
+      const generatedLineId = data.lineUserId || `LINE_EMP_${Date.now()}`;
 
       employee = await prisma.employee.upsert({
         where: { lineUserId: generatedLineId },
         update: {
-          fullName,
-          nickname,
-          phone,
-          ...(pinCode ? { pinCode: pinCode.trim() } : {}),
-          role: role || 'STAFF',
-          employmentType: employmentType || 'FULL_TIME',
-          homeBranchId: bId,
-          canRoam: canRoam !== undefined ? Boolean(canRoam) : true,
-          ...(avatarUrl !== undefined ? { avatarUrl } : {}),
-          ...(resetDeviceBinding ? { boundDeviceId: null } : {}),
+          fullName: data.fullName,
+          nickname: data.nickname ?? null,
+          phone: data.phone ?? null,
+          ...(data.pinCode ? { pinCode: data.pinCode, pinHash: createdPinHash } : {}),
+          role: data.role || 'STAFF',
+          employmentType: data.employmentType || 'FULL_TIME',
+          homeBranchId,
+          canRoam: data.canRoam ?? true,
+          isActive: data.isActive ?? true,
+          ...(parsedHiredAt !== undefined ? { hiredAt: parsedHiredAt } : {}),
+          ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
+          ...(data.resetDeviceBinding ? { boundDeviceId: null } : {}),
         },
         create: {
           lineUserId: generatedLineId,
-          fullName,
-          nickname,
-          phone,
-          pinCode: pinCode ? pinCode.trim() : '1234',
-          role: role || 'STAFF',
-          employmentType: employmentType || 'FULL_TIME',
-          homeBranchId: bId,
-          canRoam: canRoam !== undefined ? Boolean(canRoam) : true,
-          avatarUrl: avatarUrl || null,
+          fullName: data.fullName,
+          nickname: data.nickname ?? null,
+          phone: data.phone ?? null,
+          pinCode: pinToSet,
+          pinHash: createdPinHash,
+          role: data.role || 'STAFF',
+          employmentType: data.employmentType || 'FULL_TIME',
+          homeBranchId,
+          canRoam: data.canRoam ?? true,
+          isActive: data.isActive ?? true,
+          hiredAt: parsedHiredAt ?? new Date(),
+          avatarUrl: data.avatarUrl ?? null,
+        },
+        select: {
+          id: true,
+          lineUserId: true,
+          fullName: true,
+          nickname: true,
+          phone: true,
+          boundDeviceId: true,
+          role: true,
+          employmentType: true,
+          homeBranchId: true,
+          canRoam: true,
+          isActive: true,
+          hiredAt: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          actorUserId: auth.user.id,
+          actorName: auth.user.username,
+          action: 'EMPLOYEE_CREATE',
+          entityType: 'Employee',
+          entityId: employee.id,
+          branchId: employee.homeBranchId,
+          afterJson: {
+            fullName: employee.fullName,
+            role: employee.role,
+            employmentType: employee.employmentType,
+          },
         },
       });
     }
 
     return NextResponse.json({ success: true, employee });
-  } catch (error: any) {
+  } catch (error) {
+    console.error('[POST /api/employees Error]', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'ไม่สามารถบันทึกข้อมูลพนักงานได้' },
       { status: 500 }
     );
   }
 }
 
+/**
+ * Soft-archive employee (isActive = false) instead of hard-deleting historical attendance & bonus payouts.
+ */
 export async function DELETE(request: Request) {
   try {
+    const auth = await requireAuth({ request, roles: ['ADMIN'] });
+    if (!auth.ok) return auth.response;
+
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
 
     if (!id) {
       return NextResponse.json(
-        { success: false, error: 'กรุณาระบุ ID พนักงานที่ต้องการลบ' },
+        { success: false, error: 'กรุณาระบุ ID พนักงานที่ต้องการปิดการใช้งาน' },
         { status: 400 }
       );
     }
 
-    // Delete dependent records first to maintain data integrity
-    await prisma.bonusPayout.deleteMany({ where: { employeeId: id } });
-    await prisma.attendance.deleteMany({ where: { employeeId: id } });
-    await prisma.leaveRecord.deleteMany({ where: { employeeId: id } });
-    await prisma.monthlyDiligence.deleteMany({ where: { employeeId: id } });
+    const existing = await prisma.employee.findUnique({ where: { id } });
+    if (!existing) {
+      return NextResponse.json(
+        { success: false, error: 'ไม่พบข้อมูลพนักงาน' },
+        { status: 404 }
+      );
+    }
 
-    await prisma.employee.delete({
-      where: { id },
-    });
+    await prisma.$transaction([
+      prisma.employee.update({
+        where: { id },
+        data: { isActive: false },
+      }),
+      prisma.auditLog.create({
+        data: {
+          actorUserId: auth.user.id,
+          actorName: auth.user.username,
+          action: 'EMPLOYEE_ARCHIVE',
+          entityType: 'Employee',
+          entityId: id,
+          branchId: existing.homeBranchId,
+          beforeJson: { isActive: existing.isActive, fullName: existing.fullName },
+          afterJson: { isActive: false },
+        },
+      }),
+    ]);
 
     return NextResponse.json({
       success: true,
-      message: 'ลบข้อมูลพนักงานเรียบร้อยแล้ว',
+      message: 'ปิดการใช้งานพนักงานเรียบร้อยแล้ว (ประวัติลงเวลาและโบนัสเดิมยังคงถูกเก็บรักษาไว้)',
     });
-  } catch (error: any) {
+  } catch (error) {
+    console.error('[DELETE /api/employees Error]', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'ไม่สามารถปิดการใช้งานพนักงานได้' },
       { status: 500 }
     );
   }

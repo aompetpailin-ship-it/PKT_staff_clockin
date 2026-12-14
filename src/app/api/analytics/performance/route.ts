@@ -1,65 +1,111 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireAuth } from '@/lib/auth';
+import { getThaiMonthYearStr, isValidMonthYearStr } from '@/lib/dateUtils';
+import { toMoneyNumber } from '@/lib/money';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
+    const auth = await requireAuth({ request, roles: ['ADMIN'] });
+    if (!auth.ok) return auth.response;
+
     const { searchParams } = new URL(request.url);
-    const monthYear = searchParams.get('monthYear') || new Date().toISOString().slice(0, 7); // e.g. "2026-09"
+    const rawMonth = searchParams.get('monthYear');
+    const monthYear =
+      rawMonth && isValidMonthYearStr(rawMonth) ? rawMonth : getThaiMonthYearStr();
     const employeeId = searchParams.get('employeeId');
 
-    // 1. High Performance Batch Queries (Only 3 fast parallel queries instead of N*M nested queries)
     const [employees, allAttendances, allBonusPayouts] = await Promise.all([
       prisma.employee.findMany({
         where: employeeId ? { id: employeeId } : {},
-        include: { homeBranch: true },
+        select: {
+          id: true,
+          fullName: true,
+          nickname: true,
+          role: true,
+          employmentType: true,
+          homeBranchId: true,
+          canRoam: true,
+          isActive: true,
+          hiredAt: true,
+          createdAt: true,
+          homeBranch: {
+            select: {
+              id: true,
+              code: true,
+              slug: true,
+              name: true,
+              displayNameTh: true,
+            },
+          },
+        },
         orderBy: { fullName: 'asc' },
       }),
       prisma.attendance.findMany({
-        where: {
-          dateStr: { startsWith: monthYear },
+        where: { dateStr: { startsWith: monthYear } },
+        select: {
+          id: true,
+          employeeId: true,
+          branchId: true,
+          dateStr: true,
+          clockInAt: true,
+          clockOutAt: true,
+          status: true,
+          shiftType: true,
+          lateMinutes: true,
+          branch: {
+            select: { id: true, code: true, slug: true, name: true, displayNameTh: true },
+          },
+          employee: {
+            select: { id: true, fullName: true, nickname: true, employmentType: true },
+          },
         },
-        include: { branch: true, employee: true },
         orderBy: { clockInAt: 'asc' },
       }),
       prisma.bonusPayout.findMany({
-        where: {
-          dateStr: { startsWith: monthYear },
-        },
-        include: {
-          dailySales: { include: { branch: true } },
-          employee: true,
+        where: { dateStr: { startsWith: monthYear } },
+        select: {
+          id: true,
+          dailySalesId: true,
+          employeeId: true,
+          branchId: true,
+          dateStr: true,
+          amount: true,
+          reason: true,
+          dailySales: {
+            select: {
+              branchId: true,
+              totalSales: true,
+              branch: {
+                select: { id: true, code: true, slug: true, name: true, displayNameTh: true },
+              },
+            },
+          },
         },
         orderBy: { dateStr: 'asc' },
       }),
     ]);
 
-    // 2. Pre-index shift attendances by "branchId_dateStr"
-    const shiftMap = new Map<string, any[]>();
+    const shiftMap = new Map<string, typeof allAttendances>();
+    const empAttMap = new Map<string, typeof allAttendances>();
     for (const att of allAttendances) {
-      const key = `${att.branchId}_${att.dateStr}`;
-      if (!shiftMap.has(key)) {
-        shiftMap.set(key, []);
-      }
-      shiftMap.get(key)!.push(att);
+      const shiftKey = `${att.branchId}_${att.dateStr}`;
+      const shiftList = shiftMap.get(shiftKey) || [];
+      shiftList.push(att);
+      shiftMap.set(shiftKey, shiftList);
+
+      const empList = empAttMap.get(att.employeeId) || [];
+      empList.push(att);
+      empAttMap.set(att.employeeId, empList);
     }
 
-    // 3. Pre-index attendances & bonus payouts by employeeId
-    const empAttMap = new Map<string, any[]>();
-    for (const att of allAttendances) {
-      if (!empAttMap.has(att.employeeId)) {
-        empAttMap.set(att.employeeId, []);
-      }
-      empAttMap.get(att.employeeId)!.push(att);
-    }
-
-    const empPayoutMap = new Map<string, any[]>();
+    const empPayoutMap = new Map<string, typeof allBonusPayouts>();
     for (const p of allBonusPayouts) {
-      if (!empPayoutMap.has(p.employeeId)) {
-        empPayoutMap.set(p.employeeId, []);
-      }
-      empPayoutMap.get(p.employeeId)!.push(p);
+      const list = empPayoutMap.get(p.employeeId) || [];
+      list.push(p);
+      empPayoutMap.set(p.employeeId, list);
     }
 
     const performanceReport = [];
@@ -68,14 +114,26 @@ export async function GET(request: Request) {
       const attendances = empAttMap.get(emp.id) || [];
       const bonusPayouts = empPayoutMap.get(emp.id) || [];
 
-      const totalBonusAmount = bonusPayouts.reduce((sum, p) => sum + (p.amount || 0), 0);
+      if (!emp.isActive && attendances.length === 0 && bonusPayouts.length === 0) {
+        continue;
+      }
+
+      const totalBonusAmount = bonusPayouts.reduce(
+        (sum, p) => sum + toMoneyNumber(p.amount),
+        0
+      );
 
       const bonusDetails = bonusPayouts.map((p) => {
         let shiftStaffText = '';
         let shiftStaffCount = 0;
         let fullTimeCount = 0;
         let partTimeCount = 0;
-        let shiftStaffList: { id: string; name: string; fullName: string; employmentType: string }[] = [];
+        let shiftStaffList: {
+          id: string;
+          name: string;
+          fullName: string;
+          employmentType: string;
+        }[] = [];
 
         const branchId = p.dailySales?.branchId || p.branchId;
         if (branchId) {
@@ -92,19 +150,23 @@ export async function GET(request: Request) {
           partTimeCount = shiftStaffList.filter((s) => s.employmentType === 'PART_TIME').length;
 
           const nameStrings = shiftStaffList.map((s) => s.name);
-          shiftStaffText = shiftStaffCount > 0
-            ? `👥 เข้างาน ${shiftStaffCount} คน (${nameStrings.join(', ')})`
-            : '👥 ไม่พบข้อมูลการเข้างาน';
+          shiftStaffText =
+            shiftStaffCount > 0
+              ? `👥 เข้างาน ${shiftStaffCount} คน (${nameStrings.join(', ')})`
+              : '👥 ไม่พบข้อมูลการเข้างาน';
         }
 
         return {
           id: p.id,
           dateStr: p.dateStr,
-          amount: p.amount,
+          amount: toMoneyNumber(p.amount),
           reason: p.reason,
-          branchName: p.dailySales?.branch?.name || 'ไม่ทราบสาขา',
+          branchName:
+            p.dailySales?.branch?.displayNameTh ||
+            p.dailySales?.branch?.name ||
+            'ไม่ทราบสาขา',
           branchCode: p.dailySales?.branch?.code || 'N/A',
-          totalSales: p.dailySales?.totalSales || 0,
+          totalSales: toMoneyNumber(p.dailySales?.totalSales),
           shiftStaffCount,
           fullTimeCount,
           partTimeCount,
@@ -113,8 +175,10 @@ export async function GET(request: Request) {
         };
       });
 
-      // Branch breakdown stats
-      const branchStatsMap: Record<string, { branchId: string; branchName: string; branchCode: string; count: number }> = {};
+      const branchStatsMap: Record<
+        string,
+        { branchId: string; branchName: string; branchCode: string; count: number }
+      > = {};
       let onTimeCount = 0;
       let lateCount = 0;
       let totalLateMinutes = 0;
@@ -124,7 +188,7 @@ export async function GET(request: Request) {
         if (!branchStatsMap[bId]) {
           branchStatsMap[bId] = {
             branchId: bId,
-            branchName: att.branch?.name || 'ไม่ทราบสาขา',
+            branchName: att.branch?.displayNameTh || att.branch?.name || 'ไม่ทราบสาขา',
             branchCode: att.branch?.code || 'N/A',
             count: 0,
           };
@@ -135,19 +199,17 @@ export async function GET(request: Request) {
           onTimeCount += 1;
         } else if (att.status === 'LATE') {
           lateCount += 1;
-          totalLateMinutes += (att.lateMinutes || 0);
+          totalLateMinutes += att.lateMinutes || 0;
         }
       }
 
       const totalShifts = attendances.length;
-
-      // Convert branch stats to array with percentage calculation for Pie Chart
       const branchBreakdown = Object.values(branchStatsMap).map((b) => ({
         ...b,
         percentage: totalShifts > 0 ? Math.round((b.count / totalShifts) * 100) : 0,
       }));
-
-      const onTimeRate = totalShifts > 0 ? Math.round((onTimeCount / totalShifts) * 100) : 100;
+      const onTimeRate =
+        totalShifts > 0 ? Math.round((onTimeCount / totalShifts) * 100) : 100;
 
       performanceReport.push({
         employee: emp,
@@ -163,14 +225,18 @@ export async function GET(request: Request) {
       });
     }
 
-    return NextResponse.json({
-      success: true,
-      monthYear,
-      report: performanceReport,
-    });
-  } catch (error: any) {
     return NextResponse.json(
-      { success: false, error: error.message },
+      {
+        success: true,
+        monthYear,
+        report: performanceReport,
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
+  } catch (error) {
+    console.error('[GET /api/analytics/performance Error]', error);
+    return NextResponse.json(
+      { success: false, error: 'ไม่สามารถโหลดรายงานประสิทธิภาพพนักงานได้' },
       { status: 500 }
     );
   }
