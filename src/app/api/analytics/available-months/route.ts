@@ -1,41 +1,61 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireAuth } from '@/lib/auth';
+import { getThaiMonthYearStr } from '@/lib/dateUtils';
 
 export const dynamic = 'force-dynamic';
 
 const THAI_MONTH_NAMES = [
   'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-  'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
+  'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม',
 ];
 
-export async function GET() {
-  try {
-    const attendances = await prisma.attendance.findMany({
-      select: { dateStr: true },
-    });
+interface MonthCountRow {
+  monthYear: string;
+  cnt: bigint | number;
+}
 
-    const sales = await prisma.dailySales.findMany({
-      select: { dateStr: true },
-    });
+/**
+ * GET /api/analytics/available-months
+ * ADMIN-only SQL GROUP BY aggregation (eliminates full-table scan in JS memory).
+ */
+export async function GET(request: Request) {
+  try {
+    const auth = await requireAuth({ request, roles: ['ADMIN'] });
+    if (!auth.ok) return auth.response;
+
+    const [attRows, salesRows] = await Promise.all([
+      prisma.$queryRaw<MonthCountRow[]>`
+        SELECT LEFT("dateStr", 7) AS "monthYear", COUNT(*)::bigint AS cnt
+        FROM "Attendance"
+        WHERE LENGTH("dateStr") >= 7
+        GROUP BY LEFT("dateStr", 7)
+      `,
+      prisma.$queryRaw<MonthCountRow[]>`
+        SELECT LEFT("dateStr", 7) AS "monthYear", COUNT(*)::bigint AS cnt
+        FROM "DailySales"
+        WHERE LENGTH("dateStr") >= 7
+        GROUP BY LEFT("dateStr", 7)
+      `,
+    ]);
 
     const monthMap = new Map<string, { attendanceCount: number; salesCount: number }>();
 
-    for (const a of attendances) {
-      if (!a.dateStr) continue;
-      const m = a.dateStr.slice(0, 7);
-      if (!monthMap.has(m)) {
-        monthMap.set(m, { attendanceCount: 0, salesCount: 0 });
-      }
-      monthMap.get(m)!.attendanceCount += 1;
+    const currentThaiMonth = getThaiMonthYearStr();
+    monthMap.set(currentThaiMonth, { attendanceCount: 0, salesCount: 0 });
+
+    for (const row of attRows) {
+      if (!row.monthYear) continue;
+      const entry = monthMap.get(row.monthYear) || { attendanceCount: 0, salesCount: 0 };
+      entry.attendanceCount = Number(row.cnt);
+      monthMap.set(row.monthYear, entry);
     }
 
-    for (const s of sales) {
-      if (!s.dateStr) continue;
-      const m = s.dateStr.slice(0, 7);
-      if (!monthMap.has(m)) {
-        monthMap.set(m, { attendanceCount: 0, salesCount: 0 });
-      }
-      monthMap.get(m)!.salesCount += 1;
+    for (const row of salesRows) {
+      if (!row.monthYear) continue;
+      const entry = monthMap.get(row.monthYear) || { attendanceCount: 0, salesCount: 0 };
+      entry.salesCount = Number(row.cnt);
+      monthMap.set(row.monthYear, entry);
     }
 
     const sortedMonths = Array.from(monthMap.keys()).sort((a, b) => b.localeCompare(a));
@@ -65,10 +85,14 @@ export async function GET() {
       };
     });
 
-    return NextResponse.json({ success: true, months });
-  } catch (error: any) {
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: true, months },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
+  } catch (error) {
+    console.error('[GET /api/analytics/available-months Error]', error);
+    return NextResponse.json(
+      { success: false, error: 'ไม่สามารถโหลดรายการเดือนที่มีข้อมูลได้' },
       { status: 500 }
     );
   }

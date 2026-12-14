@@ -1,0 +1,12 @@
+{
+  "crons": [
+    {
+      "path": "/api/attendance/audit-morning",
+      "schedule": "35 2 * * *"
+    },
+    {
+      "path": "/api/attendance/audit-morning",
+      "schedule": "50 3 * * *"
+    }
+  ]
+}

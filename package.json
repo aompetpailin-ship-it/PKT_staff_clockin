@@ -9,18 +9,27 @@
     "lint": "next lint",
     "postinstall": "prisma generate",
     "db:push": "prisma db push",
+    "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "node prisma/seed.js",
-    "db:studio": "prisma studio"
+    "db:seed:unified": "tsx prisma/seed-unified.ts",
+    "db:studio": "prisma studio",
+    "test": "vitest run"
   },
   "dependencies": {
     "@line/liff": "^2.26.0",
     "@prisma/client": "^5.22.0",
+    "@types/papaparse": "^5.5.3",
     "clsx": "^2.1.1",
     "lucide-react": "^0.460.0",
     "next": "^15.1.0",
+    "papaparse": "^5.7.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "tailwind-merge": "^2.5.4"
+    "recharts": "^3.11.3",
+    "tailwind-merge": "^2.5.4",
+    "tsx": "^4.23.16",
+    "vitest": "^3.2.7",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.17.6",

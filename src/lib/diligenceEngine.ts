@@ -15,6 +15,8 @@ export const MIN_MONTHLY_SHIFTS = 20; // Minimum shifts worked in a month to be 
 
 /**
  * Evaluates monthly diligence allowance qualification for an employee.
+ * New-hire eligibility is driven dynamically by `firstActiveDateStr` (derived from `employee.hiredAt`
+ * with fallback to first attendance / `createdAt` in Asia/Bangkok) and `MIN_MONTHLY_SHIFTS`.
  */
 export function evaluateMonthlyDiligence(
   employeeId: string,
@@ -44,10 +46,9 @@ export function evaluateMonthlyDiligence(
     };
   }
 
-  // New hire check: started work after 5th of the month, or worked less than minimum monthly shifts (20 shifts)
+  // New hire check: started work after 5th of the target month, or worked fewer than MIN_MONTHLY_SHIFTS
   const isNewHire =
-    employeeId === 'da4da4e9-d6c0-4969-9f4a-eeb2e8ea9ff6' || // Than Soe Oo (Ooh)
-    (firstActiveDateStr && firstActiveDateStr > `${monthYear}-05`) ||
+    Boolean(firstActiveDateStr && firstActiveDateStr > `${monthYear}-05`) ||
     (totalShifts !== undefined && totalShifts < MIN_MONTHLY_SHIFTS);
 
   if (isNewHire) {
@@ -59,7 +60,7 @@ export function evaluateMonthlyDiligence(
       absentCount,
       isEligible: false,
       allowanceAmount: 0,
-      reason: `เพิ่งเริ่มงานระหว่างเดือน (เริ่มงาน ${firstActiveDateStr || '-'} ปฏิบัติงาน ${totalShifts || 0} วัน / ไม่ครบเกณฑ์ขั้นต่ำ 20 วัน)`,
+      reason: `เพิ่งเริ่มงานระหว่างเดือน (เริ่มงาน ${firstActiveDateStr || '-'} ปฏิบัติงาน ${totalShifts || 0} วัน / ไม่ครบเกณฑ์ขั้นต่ำ ${MIN_MONTHLY_SHIFTS} วัน)`,
     };
   }
 

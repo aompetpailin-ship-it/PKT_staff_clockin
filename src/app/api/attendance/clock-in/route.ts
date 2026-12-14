@@ -1,70 +1,152 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { verifyLiffIdToken, verifyPassword } from '@/lib/auth';
 import { checkGeofence } from '@/lib/geofence';
 import { sendLineGroupNotification } from '@/lib/line';
-import { syncToGoogleSheets } from '@/lib/googleSheets';
-import { getThaiNow, getThaiDateStr, getThaiHourAndMinute } from '@/lib/dateUtils';
-import { calculateDailySalesBonus } from '@/lib/bonusEngine';
+import { getThaiDateStr, getThaiDayOfWeek, getThaiHourAndMinute } from '@/lib/dateUtils';
+import { isPayrollPeriodLocked } from '@/lib/payroll/periodLock';
+import {
+  acquireBranchDateLock,
+  recalculateDailyBonus,
+} from '@/lib/payroll/recalculateDailyBonus';
+
+export const dynamic = 'force-dynamic';
+
+const clockInSchema = z.object({
+  employeeId: z.string().uuid().optional(),
+  lineUserId: z.string().trim().min(1).max(128).optional(),
+  liffIdToken: z.string().trim().min(10).optional(),
+  branchId: z.string().uuid('รหัสสาขาไม่ถูกต้อง'),
+  latitude: z.coerce.number().min(-90).max(90),
+  longitude: z.coerce.number().min(-180).max(180),
+  photoUrl: z.string().max(2_000_000).nullable().optional(),
+  pinCode: z.string().trim().max(12).optional(),
+  deviceId: z.string().trim().max(128).optional(),
+  // Strictly whitelist public clock-in methods — NEVER allow MANAGER_OVERRIDE here
+  verificationMethod: z
+    .enum(['PIN_CODE', 'PHOTO_SELFIE', 'LIFF_ID_TOKEN'])
+    .default('PIN_CODE'),
+  notes: z.string().trim().max(300).optional(),
+});
+
+async function verifyEmployeePin(
+  employee: { pinCode: string | null; pinHash: string | null },
+  candidatePin: string
+): Promise<boolean> {
+  const trimmed = candidatePin.trim();
+  if (!trimmed) return false;
+  if (employee.pinHash) {
+    return verifyPassword(trimmed, employee.pinHash);
+  }
+  const expectedPin = (employee.pinCode || '1234').trim();
+  return trimmed === expectedPin;
+}
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const rawBody = await request.json().catch(() => null);
+    const parsed = clockInSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            parsed.error.issues[0]?.message ||
+            'ข้อมูลไม่ครบถ้วนหรือไม่ถูกต้อง (ต้องการพนักงาน, สาขา, พิกัด GPS และวิธีลงเวลาที่ได้รับอนุญาต)',
+        },
+        { status: 400 }
+      );
+    }
+
     const {
       employeeId,
       lineUserId,
+      liffIdToken,
       branchId,
       latitude,
       longitude,
       photoUrl,
       pinCode,
       deviceId,
-      verificationMethod = 'PHOTO_SELFIE',
+      verificationMethod,
       notes,
-    } = body;
+    } = parsed.data;
 
-    if ((!employeeId && !lineUserId) || !branchId || latitude === undefined || longitude === undefined) {
+    // 1. Optional LIFF ID Token verification
+    let verifiedLiffLineUserId: string | null = null;
+    if (liffIdToken) {
+      const liffRes = await verifyLiffIdToken(liffIdToken);
+      if (!liffRes.valid || !liffRes.lineUserId) {
+        return NextResponse.json(
+          { success: false, error: 'ไม่สามารถยืนยันตัวตนผ่าน LINE LIFF ได้ กรุณาลองใหม่หรือใช้รหัส PIN' },
+          { status: 401 }
+        );
+      }
+      verifiedLiffLineUserId = liffRes.lineUserId;
+    }
+
+    if (!employeeId && !verifiedLiffLineUserId && !lineUserId) {
       return NextResponse.json(
-        { success: false, error: 'ข้อมูลไม่ครบถ้วน (ต้องการพนักงาน, สาขา และ พิกัด GPS)' },
+        { success: false, error: 'กรุณาระบุพนักงานที่ต้องการลงเวลา' },
         { status: 400 }
       );
     }
 
-    // Find Employee and Branch concurrently for maximum speed
+    // 2. Fetch Employee & Branch concurrently
     const [employee, branch] = await Promise.all([
       employeeId
         ? prisma.employee.findUnique({ where: { id: employeeId } })
-        : prisma.employee.findUnique({ where: { lineUserId } }),
+        : verifiedLiffLineUserId
+        ? prisma.employee.findUnique({ where: { lineUserId: verifiedLiffLineUserId } })
+        : prisma.employee.findUnique({ where: { lineUserId: lineUserId! } }),
       prisma.branch.findUnique({ where: { id: branchId } }),
     ]);
 
-    if (!employee) {
+    if (!employee || !employee.isActive) {
       return NextResponse.json(
-        { success: false, error: 'ไม่พบข้อมูลพนักงานในระบบ' },
+        { success: false, error: 'ไม่พบข้อมูลพนักงานที่ใช้งานอยู่ในระบบ' },
         { status: 404 }
       );
     }
 
-    if (!branch) {
+    if (!branch || branch.status === 'INACTIVE') {
       return NextResponse.json(
-        { success: false, error: 'ไม่พบสาขาที่เลือก' },
+        { success: false, error: 'ไม่พบสาขาที่เปิดใช้งาน' },
         { status: 404 }
       );
     }
 
-    // 1. Verification Checks (PIN / Photo)
-    if (verificationMethod === 'PIN_CODE') {
+    // 3. Enforce strict verification method
+    let effectiveVerificationMethod: string = verificationMethod;
+
+    if (verificationMethod === 'LIFF_ID_TOKEN') {
+      if (!verifiedLiffLineUserId || employee.lineUserId !== verifiedLiffLineUserId) {
+        return NextResponse.json(
+          { success: false, error: 'บัญชี LINE ไม่ตรงกับข้อมูลพนักงานในระบบ' },
+          { status: 401 }
+        );
+      }
+    } else if (verificationMethod === 'PIN_CODE') {
       if (!pinCode) {
         return NextResponse.json(
           { success: false, error: 'กรุณากรอกรหัส PIN ประจำตัวพนักงาน (4-6 หลัก)' },
           { status: 400 }
         );
       }
-      const expectedPin = employee.pinCode || '1234';
-      if (pinCode.trim() !== expectedPin.trim()) {
+      const pinOk = await verifyEmployeePin(employee, pinCode);
+      if (!pinOk) {
         return NextResponse.json(
-          { success: false, error: 'รหัส PIN ยืนยันตัวตนไม่ถูกต้อง (กรุณาตรวจสอบรหัส PIN 4-6 หลักของท่าน หรือสอบถามผู้จัดการ)' },
+          {
+            success: false,
+            error:
+              'รหัส PIN ยืนยันตัวตนไม่ถูกต้อง (กรุณาตรวจสอบรหัส PIN 4-6 หลักของท่าน หรือสอบถามผู้จัดการ)',
+          },
           { status: 401 }
         );
+      }
+      if (verifiedLiffLineUserId && employee.lineUserId === verifiedLiffLineUserId) {
+        effectiveVerificationMethod = 'LIFF_ID_TOKEN';
       }
     } else if (verificationMethod === 'PHOTO_SELFIE') {
       if (!photoUrl) {
@@ -73,45 +155,19 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-    }
-
-    // 2. DEVICE BINDING & SHARED DEVICE DETECTION (ยืดหยุ่น ไม่บล็อกคนเปิดผ่าน Safari/LINE แต่ตรวจจับและแจ้งเตือนกรณีใช้เครื่องร่วมกัน)
-    let sharedDeviceOwnerName = '';
-    if (deviceId) {
-      if (!employee.boundDeviceId) {
-        // First time clock-in: bind this phone device to employee
-        prisma.employee
-          .update({
-            where: { id: employee.id },
-            data: { boundDeviceId: deviceId },
-          })
-          .catch((err) => console.error('[Device Binding Error]', err));
-      } else if (employee.boundDeviceId !== deviceId) {
-        // Check if this device is registered to another employee
-        const otherOwner = await prisma.employee.findFirst({
-          where: {
-            boundDeviceId: deviceId,
-            id: { not: employee.id },
-          },
-        });
-
-        if (otherOwner) {
-          sharedDeviceOwnerName = `${otherOwner.fullName} (${otherOwner.nickname || 'พนักงาน'})`;
-          console.log(`[Shared Device] ${employee.fullName} clocked in using device of ${sharedDeviceOwnerName}`);
-        } else {
-          // Device is not bound to anyone else (e.g. employee cleared browser cache, opened in Safari, or got new phone)
-          // Smoothly update bound device to new device without blocking
-          prisma.employee
-            .update({
-              where: { id: employee.id },
-              data: { boundDeviceId: deviceId },
-            })
-            .catch((err) => console.error('[Device Re-bind Error]', err));
-        }
+      // Require either valid PIN or verified LIFF token alongside photo to prevent impersonation
+      const hasLiffMatch =
+        Boolean(verifiedLiffLineUserId) && employee.lineUserId === verifiedLiffLineUserId;
+      const hasPinMatch = pinCode ? await verifyEmployeePin(employee, pinCode) : false;
+      if (!hasLiffMatch && !hasPinMatch) {
+        return NextResponse.json(
+          { success: false, error: 'กรุณายืนยันตัวตนด้วยรหัส PIN หรือ LINE LIFF ควบคู่กับการถ่ายภาพ' },
+          { status: 401 }
+        );
       }
     }
 
-    // Check Roaming Permission
+    // 4. Roaming permission check
     if (!employee.canRoam && employee.homeBranchId !== branchId) {
       return NextResponse.json(
         { success: false, error: 'พนักงานไม่มีสิทธิ์เข้างานข้ามสาขานี้' },
@@ -119,207 +175,242 @@ export async function POST(request: Request) {
       );
     }
 
-    // 1. Geofence Check
-    const userLat = parseFloat(latitude);
-    const userLng = parseFloat(longitude);
+    // 5. Geofence check
     const geofenceResult = checkGeofence(
-      userLat,
-      userLng,
+      latitude,
+      longitude,
       branch.latitude,
       branch.longitude,
       branch.allowedRadiusMeters
     );
 
     if (!geofenceResult.isWithinGeofence) {
-      return NextResponse.json({
-        success: false,
-        error: `อยู่นอกพื้นที่สาขา ${branch.name} (ระยะห่าง ${geofenceResult.distanceMeters} เมตร, อนุญาตไม่เกิน ${branch.allowedRadiusMeters} เมตร)`,
-        distanceMeters: geofenceResult.distanceMeters,
-        allowedRadiusMeters: branch.allowedRadiusMeters,
-      }, { status: 400 });
+      return NextResponse.json(
+        {
+          success: false,
+          error: `อยู่นอกพื้นที่สาขา ${branch.name} (ระยะห่าง ${geofenceResult.distanceMeters} เมตร, อนุญาตไม่เกิน ${branch.allowedRadiusMeters} เมตร)`,
+          distanceMeters: geofenceResult.distanceMeters,
+          allowedRadiusMeters: branch.allowedRadiusMeters,
+        },
+        { status: 400 }
+      );
     }
 
     const now = new Date();
     const dateStr = getThaiDateStr(now);
-    // Get dayOfWeek 0-6 in Thailand Time
-    const thaiDayStr = now.toLocaleDateString("en-US", { timeZone: "Asia/Bangkok", weekday: "short" });
-    const dayOfWeekMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-    const dayOfWeek = dayOfWeekMap[thaiDayStr] !== undefined ? dayOfWeekMap[thaiDayStr] : now.getDay();
-
-    // Check if active clock-in exists for today
-    // 1. Check if employee already has an unclosed attendance today or from previous shift
-    const existing = await prisma.attendance.findFirst({
-      where: {
-        employeeId: employee.id,
-        clockOutAt: null,
-      },
-      orderBy: { clockInAt: 'desc' },
-    });
-
-    if (existing) {
-      return NextResponse.json({
-        success: false,
-        error: 'ท่านมีรายการเข้างานที่ยังไม่ได้ลงเวลาออกงาน กรุณากดลงเวลาออกงานก่อน',
-        attendance: existing,
-      }, { status: 400 });
-    }
-
-    // 2. Determine Shift Start Time & Shift Type
+    const monthYear = dateStr.slice(0, 7);
+    const dayOfWeek = getThaiDayOfWeek(now);
     const { hour: nowThaiHour, minute: nowThaiMin } = getThaiHourAndMinute(now);
     const nowTotalMinutes = nowThaiHour * 60 + nowThaiMin;
 
-    const isB4Branch = branch.code === 'B4' || branch.name?.includes('B4') || branch.name?.includes('Pinklao');
-    // For Branch B4: Evening shift starts at 18:00 (clock-in window starts from 15:00 onwards)
-    const isEveningShift = isB4Branch && nowThaiHour >= 15;
-
+    // 6. Determine shift start time from DB branch config + BranchSchedule
     const specificSchedule = await prisma.branchSchedule.findUnique({
       where: {
-        branchId_dayOfWeek: {
-          branchId,
-          dayOfWeek,
-        },
+        branchId_dayOfWeek: { branchId, dayOfWeek },
       },
     });
 
-    let shiftTimeStr = specificSchedule ? specificSchedule.shiftStartTime : (isB4Branch ? "10:15" : (branch.shiftStartTime || "09:00"));
-    let shiftLabel = isB4Branch ? 'กะเช้า (เริ่ม 10:15 น.)' : '';
+    const isB4Fallback =
+      branch.slug === 'pinklao' ||
+      branch.code === 'B4' ||
+      branch.name.includes('B4') ||
+      branch.name.includes('Pinklao');
 
-    if (isEveningShift) {
-      shiftTimeStr = "18:00";
-      shiftLabel = 'กะเย็น (เริ่ม 18:00 น.)';
+    const eveningCutoffHour =
+      branch.eveningShiftCutoffHour ?? (isB4Fallback ? 15 : null);
+    const eveningStartTime =
+      branch.eveningShiftStartTime ?? (isB4Fallback ? '18:00' : null);
+
+    const isEveningShift =
+      eveningCutoffHour !== null &&
+      eveningStartTime !== null &&
+      nowThaiHour >= eveningCutoffHour;
+
+    let shiftTimeStr = specificSchedule
+      ? specificSchedule.shiftStartTime
+      : branch.shiftStartTime || (isB4Fallback ? '10:15' : '09:00');
+    let shiftLabel = isB4Fallback ? `กะเช้า (เริ่ม ${shiftTimeStr} น.)` : '';
+
+    if (isEveningShift && eveningStartTime) {
+      shiftTimeStr = eveningStartTime;
+      shiftLabel = `กะเย็น (เริ่ม ${eveningStartTime} น.)`;
     }
 
     const [shiftHour, shiftMin] = shiftTimeStr.split(':').map(Number);
     const shiftTotalMinutes = shiftHour * 60 + shiftMin;
 
+    const lateGraceMins = branch.lateGraceMins ?? 15;
+    const absentCutoffMins = branch.absentCutoffMins ?? 30;
+
     let lateMinutes = 0;
     let status = 'ON_TIME';
-
     if (nowTotalMinutes > shiftTotalMinutes) {
       lateMinutes = nowTotalMinutes - shiftTotalMinutes;
-      if (lateMinutes > 30) {
-        status = 'ABSENT'; // เกิน 30 นาทีขึ้นไป ถือเป็นขาดงาน (กะเช้า B4 หลัง 10:45, กะเย็น B4 หลัง 18:30)
-      } else if (lateMinutes > 15) {
-        status = 'LATE';   // เกิน 15 นาทีขึ้นไป ถือเป็นมาสาย (กะเช้า B4 10:31 - 10:45, กะเย็น B4 18:16 - 18:30)
+      if (lateMinutes > absentCutoffMins) {
+        status = 'ABSENT';
+      } else if (lateMinutes > lateGraceMins) {
+        status = 'LATE';
       } else {
-        status = 'ON_TIME'; // อนุโลม 15 นาทีแรก ถือว่าตรงเวลา (กะเช้า B4 ถึง 10:30, กะเย็น B4 ถึง 18:15)
+        status = 'ON_TIME';
       }
     }
 
-    const methodLabel = verificationMethod === 'PIN_CODE' ? '🔑 ยืนยันด้วยรหัส PIN (ล็อกเครื่อง)' : verificationMethod === 'MANAGER_OVERRIDE' ? '👤 ผู้จัดการลงเวลาแทน' : '🔑 ยืนยันด้วยรหัส PIN (ล็อกเครื่อง)';
+    const methodLabel =
+      effectiveVerificationMethod === 'LIFF_ID_TOKEN'
+        ? '✅ ยืนยันผ่าน LINE LIFF'
+        : '🔑 ยืนยันด้วยรหัส PIN (ล็อกเครื่อง)';
 
-    const statusLabel = status === 'ABSENT' ? `🛑 ขาดงาน (สายเกิน 30 นาที - สาย ${lateMinutes} นาที)` : status === 'LATE' ? `⚠️ มาสาย ${lateMinutes} นาที` : '✅ ตรงเวลา';
+    const statusLabel =
+      status === 'ABSENT'
+        ? `🛑 ขาดงาน (สายเกิน ${absentCutoffMins} นาที - สาย ${lateMinutes} นาที)`
+        : status === 'LATE'
+        ? `⚠️ มาสาย ${lateMinutes} นาที`
+        : '✅ ตรงเวลา';
 
-    // Prepare Notes with Shift tag
-    const noteParts: string[] = [];
-    if (shiftLabel) noteParts.push(shiftLabel);
-    if (notes) noteParts.push(notes);
-    if (sharedDeviceOwnerName) noteParts.push(`ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName}`);
-    const finalNotes = noteParts.length > 0 ? noteParts.join(' | ') : null;
+    // 7. Execute device check, open-shift guard, Attendance create, and transactional Bonus recalc atomically
+    let sharedDeviceOwnerName = '';
 
-    // Save Attendance Record
-    const attendance = await prisma.attendance.create({
-      data: {
-        employeeId: employee.id,
-        branchId: branch.id,
-        dateStr,
-        clockInAt: now,
-        clockInPhotoUrl: photoUrl || null,
-        verificationMethod,
-        deviceId: deviceId || null,
-        clockInLat: userLat,
-        clockInLng: userLng,
-        distanceMeters: geofenceResult.distanceMeters,
-        lateMinutes,
-        status,
-        notes: finalNotes,
-      },
-      include: {
-        employee: true,
-        branch: true,
-      },
-    });
+    const txResult = await prisma.$transaction(async (tx) => {
+      await acquireBranchDateLock(tx, branch.id, dateStr);
 
-    const thaiFormattedTime = now.toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok' });
+      // Check existing unclosed attendance
+      const existingOpen = await tx.attendance.findFirst({
+        where: {
+          employeeId: employee.id,
+          clockOutAt: null,
+        },
+        orderBy: { clockInAt: 'desc' },
+      });
 
-    // Option 1 Quota Saver: Send LINE Notification for Late / Absent OR Shared Device usage
-    if (status === 'LATE' || status === 'ABSENT' || lateMinutes > 15 || sharedDeviceOwnerName) {
-      let lineMsg = `🚨 [ร้านผมขอทอด] แจ้งเตือนเข้างาน!\n👤 พนักงาน: ${employee.fullName} (${employee.nickname || 'พนักงาน'})\n🏪 สาขา: ${branch.name}${shiftLabel ? ` [${shiftLabel}]` : ''}\n⏰ เวลา: ${thaiFormattedTime} น.\n📌 สถานะ: ${statusLabel}\n🔐 วิธียืนยัน: ${methodLabel}`;
-      if (sharedDeviceOwnerName) {
-        lineMsg += `\n📱 หมายเหตุ: ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName} (ยืนยัน PIN ถูกต้อง)`;
+      if (existingOpen) {
+        return { conflictOpen: existingOpen } as const;
       }
-      sendLineGroupNotification(lineMsg, photoUrl && photoUrl.startsWith('http') ? photoUrl : undefined).catch((err: any) => console.error(err));
-    }
 
-    // Auto-update Daily Sales Bonus if sales record already submitted today for this branch
-    (async () => {
-      try {
-        const existingSales = await prisma.dailySales.findFirst({
-          where: { branchId, dateStr },
-        });
-        if (existingSales) {
-          const attendances = await prisma.attendance.findMany({
-            where: { branchId, dateStr },
-            include: { employee: true },
+      // Device binding & shared device detection (awaited inside transaction)
+      if (deviceId) {
+        if (!employee.boundDeviceId) {
+          await tx.employee.update({
+            where: { id: employee.id },
+            data: { boundDeviceId: deviceId },
           });
-          const empMap = new Map();
-          attendances.forEach((att) => {
-            if (!empMap.has(att.employeeId)) empMap.set(att.employeeId, att.employee);
-          });
-          const workingEmps = Array.from(empMap.values());
-          const fullTimeEmps = workingEmps.filter((e) => e.employmentType !== 'PART_TIME');
-
-          const bonusResult = calculateDailySalesBonus(existingSales.totalSales, fullTimeEmps.length);
-
-          await prisma.bonusPayout.deleteMany({
-            where: { dailySalesId: existingSales.id },
+        } else if (employee.boundDeviceId !== deviceId) {
+          const otherOwner = await tx.employee.findFirst({
+            where: {
+              boundDeviceId: deviceId,
+              id: { not: employee.id },
+              isActive: true,
+            },
+            select: { fullName: true, nickname: true },
           });
 
-          if (bonusResult.isQualified && bonusResult.bonusPerPerson > 0) {
-            for (const emp of fullTimeEmps) {
-              await prisma.bonusPayout.create({
-                data: {
-                  dailySalesId: existingSales.id,
-                  employeeId: emp.id,
-                  branchId,
-                  dateStr,
-                  amount: bonusResult.bonusPerPerson,
-                  reason: bonusResult.reason,
-                },
-              });
-            }
+          if (otherOwner) {
+            sharedDeviceOwnerName = `${otherOwner.fullName} (${otherOwner.nickname || 'พนักงาน'})`;
+          } else {
+            await tx.employee.update({
+              where: { id: employee.id },
+              data: { boundDeviceId: deviceId },
+            });
           }
         }
-      } catch (err) {
-        console.error('[Auto Sales Bonus Sync Error]', err);
       }
-    })();
 
-    // Backup / Sync to Google Sheets
-    syncToGoogleSheets({
-      type: 'CLOCK_IN',
-      data: {
-        dateStr,
-        timeStr: thaiFormattedTime,
-        employeeName: employee.fullName,
-        nickname: employee.nickname,
-        branchCode: branch.code,
-        branchName: branch.name,
-        status: statusLabel,
-        lateMinutes,
-        verificationMethod,
-        notes: attendance.notes,
-      },
-    }).catch((err: any) => console.error(err));
+      const noteParts: string[] = [];
+      if (shiftLabel) noteParts.push(shiftLabel);
+      if (notes) noteParts.push(notes);
+      if (sharedDeviceOwnerName) noteParts.push(`ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName}`);
+      const finalNotes = noteParts.length > 0 ? noteParts.join(' | ') : null;
+
+      const attendance = await tx.attendance.create({
+        data: {
+          employeeId: employee.id,
+          branchId: branch.id,
+          dateStr,
+          clockInAt: now,
+          clockInPhotoUrl: photoUrl || null,
+          verificationMethod: effectiveVerificationMethod,
+          shiftType: 'FULL_DAY',
+          deviceId: deviceId || null,
+          clockInLat: latitude,
+          clockInLng: longitude,
+          distanceMeters: geofenceResult.distanceMeters,
+          lateMinutes,
+          status,
+          notes: finalNotes,
+        },
+        include: {
+          employee: {
+            select: {
+              id: true,
+              fullName: true,
+              nickname: true,
+              role: true,
+              employmentType: true,
+              homeBranchId: true,
+            },
+          },
+          branch: {
+            select: {
+              id: true,
+              code: true,
+              slug: true,
+              name: true,
+              displayNameTh: true,
+            },
+          },
+        },
+      });
+
+      // Synchronously recalculate Daily Sales Bonus if sales already exist for today & period is open
+      const { locked } = await isPayrollPeriodLocked(tx, monthYear, branch.id);
+      if (!locked) {
+        await recalculateDailyBonus(tx, branch.id, dateStr, { skipAdvisoryLock: true });
+      }
+
+      return { conflictOpen: null, attendance } as const;
+    });
+
+    if (txResult.conflictOpen) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'ท่านมีรายการเข้างานที่ยังไม่ได้ลงเวลาออกงาน กรุณากดลงเวลาออกงานก่อน',
+          attendance: txResult.conflictOpen,
+        },
+        { status: 400 }
+      );
+    }
+
+    const { attendance } = txResult;
+    const thaiFormattedTime = now.toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok' });
+
+    // Quota-optimized LINE Push: ONLY alert real-time on ABSENT (>30m late).
+    // 15-30m LATE and sharedDevice on-time events are rolled into the batched morning digest!
+    if (status === 'ABSENT') {
+      let lineMsg =
+        `🚨 [ร้านผมขอทอด] แจ้งเตือนเข้างานสายเกินเกณฑ์!\n` +
+        `👤 พนักงาน: ${employee.fullName} (${employee.nickname || 'พนักงาน'})\n` +
+        `🏪 สาขา: ${branch.displayNameTh || branch.name}${shiftLabel ? ` [${shiftLabel}]` : ''}\n` +
+        `⏰ เวลา: ${thaiFormattedTime} น.\n` +
+        `📌 สถานะ: ${statusLabel}\n` +
+        `🔐 วิธียืนยัน: ${methodLabel}`;
+      if (sharedDeviceOwnerName) {
+        lineMsg += `\n📱 หมายเหตุ: ใช้เครื่องเดียวกับ ${sharedDeviceOwnerName}`;
+      }
+      await sendLineGroupNotification(
+        lineMsg,
+        photoUrl && photoUrl.startsWith('https://') ? photoUrl : undefined
+      ).catch((err) => console.error('[Clock-In LINE Alert Error]', err));
+    }
 
     return NextResponse.json({
       success: true,
       message: `ลงเวลาเข้างานเรียบร้อยแล้ว (${statusLabel} - ${methodLabel})`,
       attendance,
     });
-  } catch (error: any) {
+  } catch (error) {
+    console.error('[POST /api/attendance/clock-in Error]', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'เกิดข้อผิดพลาดในการลงเวลาเข้างาน กรุณาลองใหม่' },
       { status: 500 }
     );
   }
