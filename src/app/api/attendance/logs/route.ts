@@ -12,6 +12,7 @@ import {
   acquireBranchDateLocksSorted,
   recalculateDailyBonus,
 } from '@/lib/payroll/recalculateDailyBonus';
+import { isAutoClosedShiftNote, stripAutoClosedNote } from '@/lib/payroll/partTimeHours';
 
 export const dynamic = 'force-dynamic';
 
@@ -367,15 +368,33 @@ export async function PATCH(request: Request) {
         updateData.clockOutAt = null;
       } else {
         const [outH, outM] = data.clockOutTime.split(':').map(Number);
-        updateData.clockOutAt = new Date(
+        const parsedOut = new Date(
           `${newDateStr}T${String(outH).padStart(2, '0')}:${String(outM).padStart(2, '0')}:00+07:00`
         );
+        const effectiveIn = (updateData.clockInAt as Date | undefined) ?? existing.clockInAt;
+        // Support cross-midnight clock-out (e.g., 17:00 -> 00:30 next day)
+        if (parsedOut.getTime() <= effectiveIn.getTime()) {
+          parsedOut.setTime(parsedOut.getTime() + 24 * 60 * 60 * 1000);
+        }
+        updateData.clockOutAt = parsedOut;
       }
     }
 
     let finalNotes = existing.notes;
-    if (data.notes !== undefined || data.status !== undefined) {
-      const baseText = (data.notes !== undefined && data.notes !== null ? data.notes : existing.notes || '').trim();
+    const manuallyFixedClockOut =
+      data.clockOutTime !== undefined && data.clockOutTime !== null;
+    if (
+      data.notes !== undefined ||
+      data.status !== undefined ||
+      (manuallyFixedClockOut && isAutoClosedShiftNote(existing.notes))
+    ) {
+      const rawBase =
+        data.notes !== undefined && data.notes !== null
+          ? data.notes
+          : existing.notes || '';
+      const baseText = (
+        manuallyFixedClockOut ? stripAutoClosedNote(rawBase) : rawBase
+      ).trim();
       const tag = `(แก้ไขโดย Admin: ${auth.user.username})`;
       finalNotes = baseText.includes('แก้ไขโดย Admin')
         ? baseText

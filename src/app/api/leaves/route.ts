@@ -28,6 +28,7 @@ const createLeaveSchema = z.object({
     'HALF_DAY_MORNING',
     'HALF_DAY_AFTERNOON',
     'ABSENT',
+    'COMP_DAY_OFF',
   ]),
   reason: z.string().max(400).nullable().optional(),
 });

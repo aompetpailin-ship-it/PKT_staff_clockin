@@ -41,6 +41,7 @@ model Branch {
   pnlBudgets       PnlBudget[]
   payrollLocks     PayrollPeriodLock[]
   morningAuditLogs MorningAuditLog[]
+  storeHolidays    StoreHoliday[]
 }
 
 model BranchSchedule {
@@ -97,7 +98,7 @@ model LeaveRecord {
   id         String   @id @default(uuid())
   employeeId String
   dateStr    String   // YYYY-MM-DD
-  leaveType  String   // SICK_LEAVE, CASUAL_LEAVE, ANNUAL_LEAVE, HALF_DAY_MORNING, HALF_DAY_AFTERNOON, ABSENT
+  leaveType  String   // SICK_LEAVE, CASUAL_LEAVE, ANNUAL_LEAVE, HALF_DAY_MORNING, HALF_DAY_AFTERNOON, ABSENT, COMP_DAY_OFF
   reason     String?
   status     String   @default("APPROVED") // APPROVED, PENDING, REJECTED
   recordedBy String?
@@ -408,6 +409,23 @@ model MorningAuditLog {
 
   @@unique([branchId, dateStr])
   @@index([dateStr])
+}
+
+model StoreHoliday {
+  id        String   @id @default(uuid())
+  dateStr   String   // YYYY-MM-DD
+  branchId  String?  // null = all branches closed
+  scopeKey  String   @unique // "YYYY-MM-DD:ALL" or "YYYY-MM-DD:<branchId>"
+  name      String
+  notes     String?
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([dateStr])
+  @@index([branchId, dateStr])
 }
 
 model AuditLog {

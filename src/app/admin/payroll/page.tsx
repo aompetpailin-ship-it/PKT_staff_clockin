@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { getThaiMonthYearStr } from '@/lib/dateUtils';
+import { formatMinutesThai } from '@/lib/payroll/partTimeHours';
 
 export default function AdminPayrollPage() {
   const [monthYear, setMonthYear] = useState(getThaiMonthYearStr());
@@ -20,6 +22,9 @@ export default function AdminPayrollPage() {
   const [showUnlockModal, setShowUnlockModal] = useState(false);
   const [unlockReason, setUnlockReason] = useState('');
   const [lockingAction, setLockingAction] = useState(false);
+
+  // Expanded Part-Time daily breakdown state
+  const [expandedPtIds, setExpandedPtIds] = useState<Record<string, boolean>>({});
 
   const loadData = useCallback(async (targetMonth: string, targetBranch: string) => {
     setLoading(true);
@@ -177,6 +182,10 @@ export default function AdminPayrollPage() {
       'สาขาประจำ',
       'ประเภทจ้างงาน',
       'จำนวนกะเข้างาน',
+      'ชั่วโมงเรทปกติ (ชม.)',
+      'ชั่วโมง OT (ชม.)',
+      'ชั่วโมงทำงานรวม (ชม.)',
+      'วันรอตรวจเวลาออก',
       'เบี้ยขยัน (บาท)',
       'โบนัสยอดขาย (บาท)',
       'ค่ากะฉุกเฉิน (บาท)',
@@ -193,6 +202,10 @@ export default function AdminPayrollPage() {
       escapeCell(r.employee.homeBranchName),
       escapeCell(r.employee.employmentType === 'PART_TIME' ? 'Part-Time' : 'Full-Time'),
       r.shiftsCount,
+      r.partTimeHours ? r.partTimeHours.regularHours : '',
+      r.partTimeHours ? r.partTimeHours.otHours : '',
+      r.partTimeHours ? r.partTimeHours.totalHours : '',
+      r.partTimeHours ? r.partTimeHours.pendingReviewDaysCount : '',
       r.diligenceAmount,
       r.bonusAmount,
       r.emergencyPay,
@@ -392,27 +405,215 @@ export default function AdminPayrollPage() {
         )}
       </div>
 
-      {/* Part-Time Summary */}
+      {/* Part-Time Summary (Regular Hours + OT Hours Breakdown) */}
       {partTimeRows.length > 0 && (
         <div className="bg-white border border-[#EBE4D8] rounded-3xl p-5 shadow-xs space-y-3">
-          <h3 className="font-extrabold text-sm text-stone-900">
-            ⏳ พนักงาน Part-Time ({partTimeRows.length} คน)
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 text-xs">
-            {partTimeRows.map((row: any) => (
-              <div
-                key={row.employee.id}
-                className="bg-[#FAF5EF] border border-[#E5DDD4] rounded-2xl p-3 flex justify-between items-center"
-              >
-                <div>
-                  <p className="font-extrabold text-stone-900">
-                    {row.employee.fullName} ({row.employee.nickname || '-'})
-                  </p>
-                  <p className="text-[10px] text-stone-500">{row.employee.homeBranchName}</p>
-                </div>
-                <span className="font-black text-[#EA580C]">{row.shiftsCount} กะ</span>
-              </div>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-extrabold text-sm text-stone-900">
+                ⏳ สรุปชั่วโมงทำงานพนักงาน Part-Time ({partTimeRows.length} คน)
+              </h3>
+              <p className="text-[11px] text-stone-500">
+                เกณฑ์เรทปกติไม่เกิน 8 ชม./วัน • ส่วนที่เกิน 8 ชม./วัน นับเป็นชั่วโมง OT (คิดตามนาทีจริง ไม่หักพักเบรก • วันปิดกะอัตโนมัติ/ยังไม่ลงออกแยกไว้รอตรวจสอบ)
+              </p>
+            </div>
+            <Link
+              href="/admin/attendance"
+              className="px-3 py-1.5 rounded-xl bg-[#FAF5EF] hover:bg-[#F3ECE2] border border-[#E5DDD4] text-[11px] font-bold text-stone-700"
+            >
+              🕒 แก้ไขเวลาเข้า-ออกงาน
+            </Link>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-[#FAF5EF] border-b border-[#EBE4D8] text-stone-600 font-bold">
+                  <th className="p-2.5">พนักงาน</th>
+                  <th className="p-2.5">สาขา</th>
+                  <th className="p-2.5 text-center">วันทำงาน</th>
+                  <th className="p-2.5 text-right">ชั่วโมงเรทปกติ (≤8 ชม./วัน)</th>
+                  <th className="p-2.5 text-right">ชั่วโมง OT (&gt;8 ชม./วัน)</th>
+                  <th className="p-2.5 text-right">ชั่วโมงรวม</th>
+                  <th className="p-2.5">สถานะเวลาออก</th>
+                  <th className="p-2.5 text-right">รายละเอียด</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1EBE2]">
+                {partTimeRows.map((row: any) => {
+                  const pt = row.partTimeHours;
+                  const isExpanded = Boolean(expandedPtIds[row.employee.id]);
+                  return (
+                    <React.Fragment key={row.employee.id}>
+                      <tr className="hover:bg-[#FCFAF7]">
+                        <td className="p-2.5 font-extrabold text-stone-900">
+                          {row.employee.fullName} ({row.employee.nickname || '-'})
+                        </td>
+                        <td className="p-2.5 font-bold text-stone-700">
+                          {row.employee.homeBranchName}
+                        </td>
+                        <td className="p-2.5 text-center font-mono font-bold">
+                          {pt ? pt.validDaysCount : row.shiftsCount} วัน
+                          <div className="text-[10px] text-stone-400 font-normal">
+                            ({row.shiftsCount} กะ)
+                          </div>
+                        </td>
+                        <td className="p-2.5 text-right font-extrabold text-emerald-700">
+                          {pt ? formatMinutesThai(pt.regularMinutes) : '-'}
+                          {pt && (
+                            <div className="text-[10px] text-stone-500 font-mono">
+                              {pt.regularHours.toFixed(2)} ชม.
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-extrabold text-[#EA580C]">
+                          {pt ? (
+                            pt.otMinutes > 0 ? (
+                              <>
+                                {formatMinutesThai(pt.otMinutes)}
+                                <div className="text-[10px] text-orange-600 font-mono">
+                                  {pt.otHours.toFixed(2)} ชม. ({pt.otDaysCount} วัน)
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-stone-400 font-normal">0 ชม.</span>
+                            )
+                          ) : (
+                            '-'
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-black text-stone-900">
+                          {pt ? formatMinutesThai(pt.totalMinutes) : '-'}
+                          {pt && (
+                            <div className="text-[10px] text-stone-500 font-mono">
+                              {pt.totalHours.toFixed(2)} ชม.
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5">
+                          {pt && pt.pendingReviewDaysCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                              ⚠️ รอตรวจเวลาออก {pt.pendingReviewDaysCount} วัน
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              ✅ ครบถ้วน
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedPtIds((prev) => ({
+                                ...prev,
+                                [row.employee.id]: !prev[row.employee.id],
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold cursor-pointer"
+                          >
+                            {isExpanded ? 'ซ่อนรายวัน ▲' : 'ดูรายวัน ▼'}
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isExpanded && pt && (
+                        <tr>
+                          <td colSpan={8} className="p-3 bg-[#FAF7F2]">
+                            {pt.dailyDetails.length === 0 ? (
+                              <p className="text-center text-stone-400 py-3">
+                                ไม่มีประวัติลงเวลาในเดือนนี้
+                              </p>
+                            ) : (
+                              <div className="overflow-x-auto rounded-2xl border border-[#EBE4D8] bg-white">
+                                <table className="w-full text-left text-[11px] border-collapse">
+                                  <thead>
+                                    <tr className="bg-[#FAF5EF] border-b border-[#EBE4D8] text-stone-600 font-bold">
+                                      <th className="p-2">วันที่</th>
+                                      <th className="p-2">สาขา</th>
+                                      <th className="p-2">เวลาเข้า - ออก</th>
+                                      <th className="p-2 text-right">เรทปกติ</th>
+                                      <th className="p-2 text-right">OT</th>
+                                      <th className="p-2 text-right">รวมวันนั้น</th>
+                                      <th className="p-2">หมายเหตุ / สถานะ</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#F1EBE2]">
+                                    {pt.dailyDetails.map((day: any) => (
+                                      <tr
+                                        key={day.dateStr}
+                                        className={day.issue ? 'bg-amber-50/70' : ''}
+                                      >
+                                        <td className="p-2 font-mono font-bold whitespace-nowrap">
+                                          {day.dateStr}
+                                        </td>
+                                        <td className="p-2 font-bold text-stone-700">
+                                          {day.branchLabel}
+                                        </td>
+                                        <td className="p-2 font-mono whitespace-nowrap">
+                                          {day.clockInTime} - {day.clockOutTime || 'ยังไม่ลงออก'}
+                                        </td>
+                                        <td className="p-2 text-right font-bold text-emerald-700">
+                                          {day.totalMinutes > 0 ? (
+                                            <>
+                                              {formatMinutesThai(day.regularMinutes)}{' '}
+                                              <span className="text-[10px] text-stone-400 font-mono">
+                                                ({day.regularHours.toFixed(2)})
+                                              </span>
+                                            </>
+                                          ) : (
+                                            '-'
+                                          )}
+                                        </td>
+                                        <td className="p-2 text-right font-bold text-[#EA580C]">
+                                          {day.otMinutes > 0 ? (
+                                            <>
+                                              {formatMinutesThai(day.otMinutes)}{' '}
+                                              <span className="text-[10px] text-orange-500 font-mono">
+                                                ({day.otHours.toFixed(2)})
+                                              </span>
+                                            </>
+                                          ) : (
+                                            <span className="text-stone-300">-</span>
+                                          )}
+                                        </td>
+                                        <td className="p-2 text-right font-black text-stone-900">
+                                          {day.totalMinutes > 0 ? (
+                                            <>
+                                              {formatMinutesThai(day.totalMinutes)}{' '}
+                                              <span className="text-[10px] text-stone-500 font-mono">
+                                                ({day.totalHours.toFixed(2)})
+                                              </span>
+                                            </>
+                                          ) : (
+                                            '-'
+                                          )}
+                                        </td>
+                                        <td className="p-2">
+                                          {day.issue ? (
+                                            <span className="text-amber-900 font-bold">
+                                              ⚠️ {day.issueLabel}
+                                            </span>
+                                          ) : (
+                                            <span className="text-stone-500">
+                                              {day.notes || '-'}
+                                            </span>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

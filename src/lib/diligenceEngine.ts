@@ -28,10 +28,12 @@ export function evaluateMonthlyDiligence(
   role?: string,
   totalShifts?: number,
   firstActiveDateStr?: string | null,
-  halfDayLeaveCount: number = 0
+  halfDayLeaveCount: number = 0,
+  storeHolidayCount: number = 0
 ): DiligenceEvaluationResult {
   const isManager = role === 'MANAGER' || role === 'ADMIN';
   const targetAllowance = isManager ? 1000.0 : 500.0;
+  const effectiveMinShifts = Math.max(1, MIN_MONTHLY_SHIFTS - Math.max(0, storeHolidayCount));
 
   if (employmentType === 'PART_TIME') {
     return {
@@ -46,10 +48,10 @@ export function evaluateMonthlyDiligence(
     };
   }
 
-  // New hire check: started work after 5th of the target month, or worked fewer than MIN_MONTHLY_SHIFTS
+  // New hire check: started work after 5th of the target month, or worked fewer than effectiveMinShifts
   const isNewHire =
     Boolean(firstActiveDateStr && firstActiveDateStr > `${monthYear}-05`) ||
-    (totalShifts !== undefined && totalShifts < MIN_MONTHLY_SHIFTS);
+    (totalShifts !== undefined && totalShifts < effectiveMinShifts);
 
   if (isNewHire) {
     return {
@@ -60,7 +62,7 @@ export function evaluateMonthlyDiligence(
       absentCount,
       isEligible: false,
       allowanceAmount: 0,
-      reason: `เพิ่งเริ่มงานระหว่างเดือน (เริ่มงาน ${firstActiveDateStr || '-'} ปฏิบัติงาน ${totalShifts || 0} วัน / ไม่ครบเกณฑ์ขั้นต่ำ ${MIN_MONTHLY_SHIFTS} วัน)`,
+      reason: `เพิ่งเริ่มงานระหว่างเดือน (เริ่มงาน ${firstActiveDateStr || '-'} ปฏิบัติงาน ${totalShifts || 0} วัน / ไม่ครบเกณฑ์ขั้นต่ำ ${effectiveMinShifts} วัน)`,
     };
   }
 

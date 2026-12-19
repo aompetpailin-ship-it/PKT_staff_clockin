@@ -26,7 +26,7 @@ function getIsoWeekKey(dateObj: Date): string {
 }
 
 async function computeMonthlyDiligenceReport(monthYear: string) {
-  const [employees, allAttendances, allLeaves, existingRecords] = await Promise.all([
+  const [employees, allAttendances, allLeaves, existingRecords, storeHolidays] = await Promise.all([
     prisma.employee.findMany({
       select: {
         id: true,
@@ -67,6 +67,10 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
     }),
     prisma.monthlyDiligence.findMany({
       where: { monthYear },
+    }),
+    prisma.storeHoliday.findMany({
+      where: { dateStr: { startsWith: monthYear } },
+      select: { dateStr: true, branchId: true, name: true },
     }),
   ]);
 
@@ -170,12 +174,18 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
     }
 
     const weeklyUnclockedCountMap: Record<string, number> = {};
+    const empHolidayDateSet = new Set(
+      storeHolidays
+        .filter((h) => h.branchId === null || h.branchId === emp.homeBranchId)
+        .map((h) => h.dateStr)
+    );
 
     for (let day = 1; day <= daysInMonth; day++) {
       const dStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 
       if (firstActiveDateStr && dStr < firstActiveDateStr) continue;
       if (dStr >= thaiDateNow && !clockedInDateSet.has(dStr)) continue;
+      if (empHolidayDateSet.has(dStr)) continue;
 
       if (!clockedInDateSet.has(dStr)) {
         const [y, m, d] = dStr.split('-').map(Number);
@@ -183,7 +193,9 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
         const leaveItem = leavesMap.get(dStr);
 
         if (leaveItem) {
-          if (leaveItem.leaveType === 'ABSENT') {
+          if (leaveItem.leaveType === 'COMP_DAY_OFF') {
+            // Approved swapped/compensatory day off: no absence, no leave penalty, does not eat weekly quota
+          } else if (leaveItem.leaveType === 'ABSENT') {
             absentCount += 1;
           } else if (
             leaveItem.leaveType === 'HALF_DAY_MORNING' ||
@@ -214,7 +226,8 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
       emp.role,
       clockedInDateSet.size,
       firstActiveDateStr,
-      halfDayLeaveCount
+      halfDayLeaveCount,
+      empHolidayDateSet.size
     );
 
     report.push({

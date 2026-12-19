@@ -2,6 +2,10 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { getThaiDateStr, getThaiMonthYearStr } from '@/lib/dateUtils';
+import {
+  evaluateSinglePartTimeLog,
+  formatMinutesThai,
+} from '@/lib/payroll/partTimeHours';
 
 const DAYS_OF_WEEK = [
   { day: 0, label: 'อาทิตย์ (Sun)' },
@@ -20,6 +24,7 @@ const LEAVE_TYPES: Record<string, string> = {
   HALF_DAY_MORNING: '🌅 ลาครึ่งวัน (เช้า)',
   HALF_DAY_AFTERNOON: '🌇 ลาครึ่งวัน (บ่าย)',
   ABSENT: '❌ ขาดงาน',
+  COMP_DAY_OFF: '🔄 วันหยุดชดเชย / สลับวันหยุด (ไม่หัก ส.-อา. / ไม่ตัดเบี้ยขยัน)',
 };
 
 export default function AdminAttendancePage() {
@@ -533,19 +538,43 @@ export default function AdminAttendancePage() {
                           {log.branch?.code} {log.branch?.displayNameTh || log.branch?.name}
                         </td>
                         <td className="p-2.5 font-mono">
-                          {new Date(log.clockInAt).toLocaleTimeString('th-TH', {
-                            timeZone: 'Asia/Bangkok',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}{' '}
-                          -{' '}
-                          {log.clockOutAt
-                            ? new Date(log.clockOutAt).toLocaleTimeString('th-TH', {
-                                timeZone: 'Asia/Bangkok',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })
-                            : 'ยังไม่ลงออก'}
+                          <div>
+                            {new Date(log.clockInAt).toLocaleTimeString('th-TH', {
+                              timeZone: 'Asia/Bangkok',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}{' '}
+                            -{' '}
+                            {log.clockOutAt
+                              ? new Date(log.clockOutAt).toLocaleTimeString('th-TH', {
+                                  timeZone: 'Asia/Bangkok',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : 'ยังไม่ลงออก'}
+                          </div>
+                          {log.employee?.employmentType === 'PART_TIME' && (() => {
+                            const ptEval = evaluateSinglePartTimeLog(log);
+                            if (ptEval.issue) {
+                              return (
+                                <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-sans text-[10px] font-bold">
+                                  ⚠️ {ptEval.issue === 'AUTO_CLOSED' ? 'ลืมลงออก (รอแก้)' : ptEval.issue === 'MISSING_CLOCK_OUT' ? 'ยังไม่ลงออก' : 'เวลา < 1 น.'}
+                                </span>
+                              );
+                            }
+                            return (
+                              <div className="mt-1 flex flex-wrap gap-1 font-sans">
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 text-[10px] font-bold border border-emerald-200">
+                                  ปกติ {formatMinutesThai(ptEval.regularMinutes)}
+                                </span>
+                                {ptEval.otMinutes > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-900 text-[10px] font-extrabold border border-orange-300">
+                                    OT {formatMinutesThai(ptEval.otMinutes)}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="p-2.5">
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-800 mr-1">

@@ -4,6 +4,10 @@ import { evaluateMonthlyDiligence } from '@/lib/diligenceEngine';
 import { roundMoney, toMoneyNumber } from '@/lib/money';
 import { isPayrollPeriodLocked } from '@/lib/payroll/periodLock';
 import { isHalfDayOrCoverAttendance } from '@/lib/payroll/recalculateDailyBonus';
+import {
+  computePartTimeHoursSummary,
+  type PartTimeHoursSummary,
+} from '@/lib/payroll/partTimeHours';
 
 export interface PayrollEmployeeSummary {
   employee: {
@@ -53,6 +57,7 @@ export interface PayrollEmployeeSummary {
     penaltyAmount: number;
   }>;
   totalNetPay: number;
+  partTimeHours?: PartTimeHoursSummary;
 }
 
 export interface MonthlyPayrollSummary {
@@ -85,6 +90,7 @@ const LEAVE_LABELS: Record<string, string> = {
   HALF_DAY_MORNING: 'ลาครึ่งวัน (เช้า)',
   HALF_DAY_AFTERNOON: 'ลาครึ่งวัน (บ่าย)',
   ABSENT: 'ขาดงาน',
+  COMP_DAY_OFF: 'วันหยุดชดเชย / สลับวันหยุด (อนุมัติ)',
 };
 
 function getIsoWeekKey(dateObj: Date): string {
@@ -142,7 +148,7 @@ export async function computeMonthlyPayrollSummary(
     };
   }
 
-  const [employees, attendances, leaves, bonusPayouts, savedDiligences] = await Promise.all([
+  const [employees, attendances, leaves, bonusPayouts, savedDiligences, storeHolidays] = await Promise.all([
     prisma.employee.findMany({
       where: branchId ? { homeBranchId: branchId } : {},
       select: {
@@ -169,10 +175,15 @@ export async function computeMonthlyPayrollSummary(
         employeeId: true,
         branchId: true,
         dateStr: true,
+        clockInAt: true,
+        clockOutAt: true,
         status: true,
         shiftType: true,
         lateMinutes: true,
         notes: true,
+        branch: {
+          select: { code: true, name: true, displayNameTh: true },
+        },
       },
     }),
     prisma.leaveRecord.findMany({
@@ -194,6 +205,10 @@ export async function computeMonthlyPayrollSummary(
     }),
     prisma.monthlyDiligence.findMany({
       where: { monthYear },
+    }),
+    prisma.storeHoliday.findMany({
+      where: { dateStr: { startsWith: monthYear } },
+      select: { dateStr: true, branchId: true, name: true },
     }),
   ]);
 
@@ -288,6 +303,12 @@ export async function computeMonthlyPayrollSummary(
 
     const weeklyUnclockedCountMap: Record<string, number> = {};
     const dayOffDetails: PayrollEmployeeSummary['dayOffDetails'] = [];
+    const empHolidayMap = new Map<string, string>();
+    for (const h of storeHolidays) {
+      if (h.branchId === null || h.branchId === emp.homeBranchId) {
+        empHolidayMap.set(h.dateStr, h.name);
+      }
+    }
 
     for (let day = 1; day <= lastDay; day++) {
       const dStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -300,15 +321,34 @@ export async function computeMonthlyPayrollSummary(
         const dayOfWeek = dObj.getDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
         const dayName = THAI_DAY_NAMES[dayOfWeek] || '';
+        const holidayName = empHolidayMap.get(dStr);
+
+        if (holidayName) {
+          dayOffDetails.push({
+            dateStr: dStr,
+            reason: `วันหยุดร้าน: ${holidayName}`,
+            type: 'STORE_HOLIDAY',
+            dayOfWeek,
+            dayName,
+            isWeekend,
+            penaltyAmount: 0,
+          });
+          continue;
+        }
+
         const leaveItem = empLeavesMap.get(dStr);
 
         let reason = 'วันหยุดประจำสัปดาห์ / ขาดงาน';
         let type = isWeekend ? 'UNCLOCKED_WEEKEND' : 'UNCLOCKED_WEEKDAY';
+        let penaltyAmount = isWeekend ? 500 : 0;
 
         if (leaveItem) {
           reason = leaveItem.reason || LEAVE_LABELS[leaveItem.leaveType] || 'วันหยุด/ลางาน';
           type = leaveItem.leaveType;
-          if (leaveItem.leaveType === 'ABSENT') {
+          if (leaveItem.leaveType === 'COMP_DAY_OFF') {
+            // Approved swapped/compensatory day off: exempt from weekend penalty, leave/absent counts, and weekly quota
+            penaltyAmount = 0;
+          } else if (leaveItem.leaveType === 'ABSENT') {
             absentCount += 1;
           } else if (!leaveItem.leaveType.includes('HALF_DAY')) {
             leaveCount += 1;
@@ -331,7 +371,7 @@ export async function computeMonthlyPayrollSummary(
           dayOfWeek,
           dayName,
           isWeekend,
-          penaltyAmount: isWeekend ? 500 : 0,
+          penaltyAmount,
         });
       }
     }
@@ -361,7 +401,8 @@ export async function computeMonthlyPayrollSummary(
         emp.role,
         clockedInDateSet.size,
         firstActiveDateStr,
-        halfDayLeaveCount
+        halfDayLeaveCount,
+        empHolidayMap.size
       );
       diligenceEligible = evalRes.isEligible;
       diligenceAmount = evalRes.allowanceAmount;
@@ -375,9 +416,11 @@ export async function computeMonthlyPayrollSummary(
 
     const totalDaysOff = dayOffDetails.length;
     const weekdayDaysOffCount = dayOffDetails.filter((d) => !d.isWeekend).length;
-    const weekendDaysOffCount = dayOffDetails.filter((d) => d.isWeekend).length;
+    const weekendDaysOffCount = dayOffDetails.filter((d) => d.isWeekend && d.penaltyAmount > 0).length;
     const totalWeekendDeduction =
-      emp.employmentType === 'PART_TIME' ? 0 : weekendDaysOffCount * 500;
+      emp.employmentType === 'PART_TIME'
+        ? 0
+        : roundMoney(dayOffDetails.reduce((sum, d) => sum + d.penaltyAmount, 0));
 
     let shiftsCount = 0;
     let emergencyShiftsCount = 0;
@@ -404,6 +447,21 @@ export async function computeMonthlyPayrollSummary(
     const emergencyPay = emergencyShiftsCount * 200;
     const totalExtraPay = roundMoney(bonusAmount + diligenceAmount + emergencyPay);
     const totalNetPay = roundMoney(totalExtraPay - totalWeekendDeduction);
+
+    const partTimeHours =
+      emp.employmentType === 'PART_TIME'
+        ? computePartTimeHoursSummary(
+            empLogs.map((l) => ({
+              id: l.id,
+              dateStr: l.dateStr,
+              clockInAt: l.clockInAt,
+              clockOutAt: l.clockOutAt,
+              branchCode: l.branch?.code,
+              branchName: l.branch?.displayNameTh || l.branch?.name,
+              notes: l.notes,
+            }))
+          )
+        : undefined;
 
     rows.push({
       employee: {
@@ -437,6 +495,7 @@ export async function computeMonthlyPayrollSummary(
       totalWeekendDeduction,
       dayOffDetails,
       totalNetPay,
+      ...(partTimeHours ? { partTimeHours } : {}),
     });
   }
 

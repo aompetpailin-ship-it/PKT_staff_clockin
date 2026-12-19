@@ -77,7 +77,7 @@ async function handleAudit(request: Request) {
     const dayOfWeek = new Date(`${dateStr}T12:00:00Z`).getUTCDay(); // 0=Sun, 6=Sat
     const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
 
-    const [branches, existingLogs] = await Promise.all([
+    const [branches, existingLogs, storeHolidays] = await Promise.all([
       prisma.branch.findMany({
         where: { status: { not: 'INACTIVE' } },
         include: {
@@ -90,6 +90,10 @@ async function handleAudit(request: Request) {
       prisma.morningAuditLog.findMany({
         where: { dateStr },
       }),
+      prisma.storeHoliday.findMany({
+        where: { dateStr },
+        select: { branchId: true, name: true },
+      }),
     ]);
 
     const existingLogByBranchId = new Map(existingLogs.map((l) => [l.branchId, l]));
@@ -98,6 +102,19 @@ async function handleAudit(request: Request) {
     const digestAlerts: MorningDigestBranchAlert[] = [];
 
     for (const b of branches) {
+      const holiday = storeHolidays.find((h) => h.branchId === null || h.branchId === b.id);
+      if (holiday) {
+        auditResults.push({
+          branchId: b.id,
+          branchName: b.name,
+          branchCode: b.code,
+          dateStr,
+          skipped: true,
+          skipReason: `STORE_HOLIDAY (${holiday.name})`,
+        });
+        continue;
+      }
+
       const schedule = b.schedules[0];
       const isB4 = b.code.toUpperCase().includes('B4') || b.slug === 'pinklao';
       const shiftStartTime = schedule?.shiftStartTime || b.shiftStartTime || (isB4 ? '10:15' : '09:00');

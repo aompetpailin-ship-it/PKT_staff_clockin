@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import LineQuotaWidget from '@/components/admin/LineQuotaWidget';
+import StoreHolidaysWidget from '@/components/admin/StoreHolidaysWidget';
 
 const ALL_DAILY_CHANNELS = [
   { code: 'storefront', label: 'หน้าร้าน' },
@@ -507,6 +508,8 @@ export default function AdminSettingsPage() {
       </div>
 
       {/* Live LINE Quota Monitor */}
+      <StoreHolidaysWidget branches={branches} />
+
       <LineQuotaWidget />
 
       {/* Paginated Audit Log Viewer */}
