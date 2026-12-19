@@ -346,16 +346,29 @@ export default function AdminPayrollPage() {
                 {fullTimeRows.map((row: any) => (
                   <tr key={row.employee.id} className="hover:bg-[#FCFAF7]">
                     <td className="p-2.5">
-                      <div className="font-extrabold text-stone-900">
-                        {row.employee.fullName} ({row.employee.nickname || '-'})
+                      <div className="font-extrabold text-stone-900 flex items-center gap-1.5 flex-wrap">
+                        <span>
+                          {row.employee.fullName} ({row.employee.nickname || '-'})
+                        </span>
+                        {row.employee.excludeFromSalesBonus && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            ไม่ร่วมโบนัสยอดขาย
+                          </span>
+                        )}
                       </div>
                       <div className="text-[10px] text-stone-500">{row.diligenceStatus}</div>
                     </td>
                     <td className="p-2.5 font-bold text-stone-700">{row.employee.homeBranchName}</td>
                     <td className="p-2.5 text-center font-mono font-bold">{row.shiftsCount}</td>
                     <td className="p-2.5 text-right font-bold text-emerald-700">
-                      +฿{row.bonusAmount.toLocaleString()}
-                      <div className="text-[10px] text-stone-400">{row.bonusDaysCount} วัน</div>
+                      {row.employee.excludeFromSalesBonus && row.bonusAmount === 0 ? (
+                        <span className="text-stone-400 font-semibold text-[11px]">ยกเว้น</span>
+                      ) : (
+                        <>
+                          +฿{row.bonusAmount.toLocaleString()}
+                          <div className="text-[10px] text-stone-400">{row.bonusDaysCount} วัน</div>
+                        </>
+                      )}
                     </td>
                     <td className="p-2.5 text-right font-bold text-[#EA580C]">
                       +฿{row.diligenceAmount.toLocaleString()}

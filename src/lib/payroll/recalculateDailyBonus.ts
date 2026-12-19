@@ -1,7 +1,7 @@
-import type { Employee, Prisma } from '@prisma/client';
+import type { Employee, Prisma, PrismaClient } from '@prisma/client';
 import { calculateDailySalesBonus, type BonusCalculationResult } from '@/lib/bonusEngine';
 import { toDecimal, toMoneyNumber } from '@/lib/money';
-import type { PrismaTx } from '@/lib/payroll/periodLock';
+import { isPayrollPeriodLocked, type PrismaTx } from '@/lib/payroll/periodLock';
 
 export interface EligibleStaffResult {
   workingStaffCount: number;
@@ -68,6 +68,53 @@ export function isHalfDayOrCoverAttendance(
   );
 }
 
+export interface BonusEligibleAttendanceInput<TEmp = Employee> {
+  employeeId: string;
+  status: string;
+  shiftType?: string | null;
+  notes?: string | null;
+  employee:
+    | (TEmp & {
+        employmentType?: string | null;
+        excludeFromSalesBonus?: boolean | null;
+      })
+    | null;
+}
+
+/**
+ * Pure filter for daily sales bonus headcount & payout recipients.
+ * Excludes:
+ * - PART_TIME employees
+ * - Employees with `excludeFromSalesBonus === true` (e.g., managers receiving higher diligence instead)
+ * - Half-day / cover / emergency-cover attendances
+ * Note: `workingStaffCount` still counts all unique clocked-in employees physically working that day.
+ */
+export function filterEligibleBonusEmployees<TEmp>(
+  attendances: BonusEligibleAttendanceInput<TEmp>[],
+  halfDayLeaveEmpIds: ReadonlySet<string>
+): { workingStaffCount: number; fullTimeEmployees: TEmp[] } {
+  const uniqueWorkingIds = new Set<string>();
+  const fullTimeMap = new Map<string, TEmp>();
+
+  for (const att of attendances) {
+    if (!att.employee) continue;
+    uniqueWorkingIds.add(att.employeeId);
+
+    if (att.employee.employmentType === 'PART_TIME') continue;
+    if (att.employee.excludeFromSalesBonus) continue;
+
+    const isHalfDay = isHalfDayOrCoverAttendance(att, halfDayLeaveEmpIds.has(att.employeeId));
+    if (!isHalfDay && !fullTimeMap.has(att.employeeId)) {
+      fullTimeMap.set(att.employeeId, att.employee);
+    }
+  }
+
+  return {
+    workingStaffCount: uniqueWorkingIds.size,
+    fullTimeEmployees: Array.from(fullTimeMap.values()),
+  };
+}
+
 /**
  * Determine working staff and bonus-eligible full-time staff for (branchId, dateStr).
  * NOTE: Per confirmed PKT business rule, Attendance.status === 'ABSENT' (>30m late)
@@ -99,25 +146,7 @@ export async function computeEligibleBonusStaff(
       .map((l) => l.employeeId)
   );
 
-  const uniqueWorkingIds = new Set<string>();
-  const fullTimeMap = new Map<string, Employee>();
-
-  for (const att of attendances) {
-    if (!att.employee) continue;
-    uniqueWorkingIds.add(att.employeeId);
-
-    if (att.employee.employmentType === 'PART_TIME') continue;
-
-    const isHalfDay = isHalfDayOrCoverAttendance(att, halfDayLeaveEmpIds.has(att.employeeId));
-    if (!isHalfDay && !fullTimeMap.has(att.employeeId)) {
-      fullTimeMap.set(att.employeeId, att.employee);
-    }
-  }
-
-  return {
-    workingStaffCount: uniqueWorkingIds.size,
-    fullTimeEmployees: Array.from(fullTimeMap.values()),
-  };
+  return filterEligibleBonusEmployees(attendances, halfDayLeaveEmpIds);
 }
 
 /**
@@ -254,5 +283,72 @@ export async function recalculateDailyBonus(
     staffCountOverride: dailySales.staffCountOverride,
     bonusResult,
     payoutsCount,
+  };
+}
+
+/**
+ * Recalculate daily sales bonuses for all open (branchId, dateStr) pairs in `monthYear`
+ * where `employeeId` has an Attendance or BonusPayout record.
+ * Strictly skips any locked payroll period (global or branch-scoped).
+ */
+export async function recalculateEmployeeMonthBonuses(
+  db: PrismaClient,
+  employeeId: string,
+  monthYear: string
+): Promise<{
+  recalculatedCount: number;
+  skippedLockedCount: number;
+  results: RecalculateBonusResult[];
+}> {
+  const [attendances, payouts] = await Promise.all([
+    db.attendance.findMany({
+      where: { employeeId, dateStr: { startsWith: monthYear } },
+      select: { branchId: true, dateStr: true },
+    }),
+    db.bonusPayout.findMany({
+      where: { employeeId, dateStr: { startsWith: monthYear } },
+      select: { branchId: true, dateStr: true },
+    }),
+  ]);
+
+  const keyMap = new Map<string, { branchId: string; dateStr: string }>();
+  for (const row of [...attendances, ...payouts]) {
+    keyMap.set(`${row.branchId}:${row.dateStr}`, {
+      branchId: row.branchId,
+      dateStr: row.dateStr,
+    });
+  }
+
+  const targets = Array.from(keyMap.values()).sort((a, b) =>
+    `${a.dateStr}:${a.branchId}`.localeCompare(`${b.dateStr}:${b.branchId}`)
+  );
+
+  if (targets.length === 0) {
+    return { recalculatedCount: 0, skippedLockedCount: 0, results: [] };
+  }
+
+  const results: RecalculateBonusResult[] = [];
+  let skippedLockedCount = 0;
+
+  for (const target of targets) {
+    const lockCheck = await isPayrollPeriodLocked(db, monthYear, target.branchId);
+    if (lockCheck.locked) {
+      skippedLockedCount += 1;
+      continue;
+    }
+
+    const recalc = await db.$transaction(
+      async (tx) => recalculateDailyBonus(tx, target.branchId, target.dateStr),
+      { maxWait: 10000, timeout: 20000 }
+    );
+    if (recalc) {
+      results.push(recalc);
+    }
+  }
+
+  return {
+    recalculatedCount: results.length,
+    skippedLockedCount,
+    results,
   };
 }

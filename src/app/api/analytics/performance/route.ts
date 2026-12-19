@@ -26,6 +26,7 @@ export async function GET(request: Request) {
           nickname: true,
           role: true,
           employmentType: true,
+          excludeFromSalesBonus: true,
           homeBranchId: true,
           canRoam: true,
           isActive: true,
@@ -59,7 +60,13 @@ export async function GET(request: Request) {
             select: { id: true, code: true, slug: true, name: true, displayNameTh: true },
           },
           employee: {
-            select: { id: true, fullName: true, nickname: true, employmentType: true },
+            select: {
+              id: true,
+              fullName: true,
+              nickname: true,
+              employmentType: true,
+              excludeFromSalesBonus: true,
+            },
           },
         },
         orderBy: { clockInAt: 'asc' },
@@ -133,6 +140,7 @@ export async function GET(request: Request) {
           name: string;
           fullName: string;
           employmentType: string;
+          excludeFromSalesBonus: boolean;
         }[] = [];
 
         const branchId = p.dailySales?.branchId || p.branchId;
@@ -144,9 +152,12 @@ export async function GET(request: Request) {
             name: att.employee.nickname || att.employee.fullName.split(' ')[0],
             fullName: att.employee.fullName,
             employmentType: att.employee.employmentType || 'FULL_TIME',
+            excludeFromSalesBonus: Boolean(att.employee.excludeFromSalesBonus),
           }));
 
-          fullTimeCount = shiftStaffList.filter((s) => s.employmentType !== 'PART_TIME').length;
+          fullTimeCount = shiftStaffList.filter(
+            (s) => s.employmentType !== 'PART_TIME' && !s.excludeFromSalesBonus
+          ).length;
           partTimeCount = shiftStaffList.filter((s) => s.employmentType === 'PART_TIME').length;
 
           const nameStrings = shiftStaffList.map((s) => s.name);

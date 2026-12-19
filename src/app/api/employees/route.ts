@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { hashPassword, requireAuth } from '@/lib/auth';
+import { getThaiMonthYearStr } from '@/lib/dateUtils';
+import { recalculateEmployeeMonthBonuses } from '@/lib/payroll/recalculateDailyBonus';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,6 +40,7 @@ const employeeUpsertSchema = z.object({
     .optional()
     .or(z.literal('')),
   morningPrepExemptLate: z.boolean().optional(),
+  excludeFromSalesBonus: z.boolean().optional(),
   avatarUrl: z.string().max(1_000_000).nullable().optional(),
   resetDeviceBinding: z.boolean().optional(),
 });
@@ -69,6 +72,7 @@ export async function GET(request: Request) {
       customShiftStartTime: true,
       customEveningStartTime: true,
       morningPrepExemptLate: true,
+      excludeFromSalesBonus: true,
       createdAt: true,
       updatedAt: true,
       ...(includeAvatar ? { avatarUrl: true } : {}),
@@ -148,6 +152,7 @@ export async function POST(request: Request) {
     const pinHash = data.pinCode ? await hashPassword(data.pinCode) : undefined;
 
     let employee;
+    let recalculatedBonusDays = 0;
     if (data.id) {
       const existing = await prisma.employee.findUnique({ where: { id: data.id } });
       if (!existing) {
@@ -180,6 +185,9 @@ export async function POST(request: Request) {
           ...(data.morningPrepExemptLate !== undefined
             ? { morningPrepExemptLate: data.morningPrepExemptLate }
             : {}),
+          ...(data.excludeFromSalesBonus !== undefined
+            ? { excludeFromSalesBonus: data.excludeFromSalesBonus }
+            : {}),
           ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
           ...(data.resetDeviceBinding ? { boundDeviceId: null } : {}),
         },
@@ -200,10 +208,27 @@ export async function POST(request: Request) {
           customShiftStartTime: true,
           customEveningStartTime: true,
           morningPrepExemptLate: true,
+          excludeFromSalesBonus: true,
           createdAt: true,
           updatedAt: true,
         },
       });
+
+      const bonusEligibilityChanged =
+        (data.excludeFromSalesBonus !== undefined &&
+          data.excludeFromSalesBonus !== existing.excludeFromSalesBonus) ||
+        (data.employmentType !== undefined &&
+          data.employmentType !== existing.employmentType);
+
+      if (bonusEligibilityChanged) {
+        const currentMonth = getThaiMonthYearStr();
+        const recalcSummary = await recalculateEmployeeMonthBonuses(
+          prisma,
+          employee.id,
+          currentMonth
+        );
+        recalculatedBonusDays = recalcSummary.recalculatedCount;
+      }
 
       await prisma.auditLog.create({
         data: {
@@ -217,9 +242,11 @@ export async function POST(request: Request) {
             fullName: employee.fullName,
             role: employee.role,
             employmentType: employee.employmentType,
+            excludeFromSalesBonus: employee.excludeFromSalesBonus,
             isActive: employee.isActive,
             resetDeviceBinding: Boolean(data.resetDeviceBinding),
             pinChanged: Boolean(data.pinCode),
+            recalculatedBonusDays,
           },
         },
       });
@@ -270,6 +297,9 @@ export async function POST(request: Request) {
           ...(data.morningPrepExemptLate !== undefined
             ? { morningPrepExemptLate: data.morningPrepExemptLate }
             : {}),
+          ...(data.excludeFromSalesBonus !== undefined
+            ? { excludeFromSalesBonus: data.excludeFromSalesBonus }
+            : {}),
           ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
           ...(data.resetDeviceBinding ? { boundDeviceId: null } : {}),
         },
@@ -290,6 +320,7 @@ export async function POST(request: Request) {
           customShiftStartTime: data.customShiftStartTime || null,
           customEveningStartTime: data.customEveningStartTime || null,
           morningPrepExemptLate: Boolean(data.morningPrepExemptLate),
+          excludeFromSalesBonus: Boolean(data.excludeFromSalesBonus),
           avatarUrl: data.avatarUrl ?? null,
         },
         select: {
@@ -309,6 +340,7 @@ export async function POST(request: Request) {
           customShiftStartTime: true,
           customEveningStartTime: true,
           morningPrepExemptLate: true,
+          excludeFromSalesBonus: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -326,12 +358,13 @@ export async function POST(request: Request) {
             fullName: employee.fullName,
             role: employee.role,
             employmentType: employee.employmentType,
+            excludeFromSalesBonus: employee.excludeFromSalesBonus,
           },
         },
       });
     }
 
-    return NextResponse.json({ success: true, employee });
+    return NextResponse.json({ success: true, employee, recalculatedBonusDays });
   } catch (error) {
     console.error('[POST /api/employees Error]', error);
     return NextResponse.json(

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { calculateDailySalesBonus } from '@/lib/bonusEngine';
+import { evaluateMonthlyDiligence } from '@/lib/diligenceEngine';
+import { filterEligibleBonusEmployees } from '@/lib/payroll/recalculateDailyBonus';
 
 describe('Daily Sales Bonus Engine (calculateDailySalesBonus)', () => {
   it('returns unqualified for 0 sales, 0 staff, or 1 staff', () => {
@@ -104,5 +106,163 @@ describe('Daily Sales Bonus Engine (calculateDailySalesBonus)', () => {
       totalBonusPool: 700,
       matchedTierReqStaff: 6,
     });
+  });
+});
+
+describe('Per-Employee Sales Bonus Exclusion (filterEligibleBonusEmployees)', () => {
+  it('excludes employees with excludeFromSalesBonus=true from headcount & payouts while keeping workingStaffCount', () => {
+    const attendances = [
+      {
+        employeeId: 'emp-kla',
+        status: 'ON_TIME',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-kla',
+          role: 'MANAGER',
+          employmentType: 'FULL_TIME',
+          excludeFromSalesBonus: true,
+        },
+      },
+      {
+        employeeId: 'emp-1',
+        status: 'ON_TIME',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-1',
+          role: 'STAFF',
+          employmentType: 'FULL_TIME',
+          excludeFromSalesBonus: false,
+        },
+      },
+      {
+        employeeId: 'emp-2',
+        status: 'ON_TIME',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-2',
+          role: 'STAFF',
+          employmentType: 'FULL_TIME',
+          excludeFromSalesBonus: false,
+        },
+      },
+      {
+        employeeId: 'emp-3',
+        status: 'LATE',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-3',
+          role: 'STAFF',
+          employmentType: 'FULL_TIME',
+          excludeFromSalesBonus: false,
+        },
+      },
+      {
+        employeeId: 'emp-pt',
+        status: 'ON_TIME',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-pt',
+          role: 'STAFF',
+          employmentType: 'PART_TIME',
+          excludeFromSalesBonus: false,
+        },
+      },
+    ];
+
+    const res = filterEligibleBonusEmployees(attendances, new Set());
+    expect(res.workingStaffCount).toBe(5);
+    expect(res.fullTimeEmployees.map((e) => e.id)).toEqual(['emp-1', 'emp-2', 'emp-3']);
+
+    // With Kla excluded, 25,000 THB qualifies under 3-staff tier (>21,000) instead of failing 4-staff tier (>28,000)
+    const bonus = calculateDailySalesBonus(25000, res.fullTimeEmployees.length);
+    expect(bonus).toMatchObject({
+      isQualified: true,
+      actualStaffCount: 3,
+      bonusPerPerson: 100,
+      totalBonusPool: 300,
+    });
+  });
+
+  it('still excludes half-day/cover shifts alongside excludeFromSalesBonus', () => {
+    const attendances = [
+      {
+        employeeId: 'emp-kla',
+        status: 'ON_TIME',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-kla',
+          employmentType: 'FULL_TIME',
+          excludeFromSalesBonus: true,
+        },
+      },
+      {
+        employeeId: 'emp-half',
+        status: 'ON_TIME',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-half',
+          employmentType: 'FULL_TIME',
+          excludeFromSalesBonus: false,
+        },
+      },
+      {
+        employeeId: 'emp-full',
+        status: 'ON_TIME',
+        shiftType: 'FULL_DAY',
+        employee: {
+          id: 'emp-full',
+          employmentType: 'FULL_TIME',
+          excludeFromSalesBonus: false,
+        },
+      },
+    ];
+
+    const res = filterEligibleBonusEmployees(attendances, new Set(['emp-half']));
+    expect(res.workingStaffCount).toBe(3);
+    expect(res.fullTimeEmployees.map((e) => e.id)).toEqual(['emp-full']);
+  });
+});
+
+describe('Monthly Diligence Allowance (Manager 1,000 THB vs Staff 500 THB)', () => {
+  it('grants 1,000 THB to eligible MANAGER and 500 THB to eligible STAFF under standard tolerance', () => {
+    const mgr = evaluateMonthlyDiligence(
+      'emp-kla',
+      '2026-12',
+      3,
+      0,
+      0,
+      'FULL_TIME',
+      'MANAGER',
+      24,
+      '2026-01-01',
+      1
+    );
+    expect(mgr).toMatchObject({ isEligible: true, allowanceAmount: 1000 });
+
+    const staff = evaluateMonthlyDiligence(
+      'emp-1',
+      '2026-12',
+      3,
+      0,
+      0,
+      'FULL_TIME',
+      'STAFF',
+      24,
+      '2026-01-01',
+      1
+    );
+    expect(staff).toMatchObject({ isEligible: true, allowanceAmount: 500 });
+  });
+
+  it('cuts diligence for MANAGER when absent, full-day leave, or >=4 lates', () => {
+    expect(
+      evaluateMonthlyDiligence('emp-kla', '2026-12', 4, 0, 0, 'FULL_TIME', 'MANAGER', 24, '2026-01-01', 0)
+    ).toMatchObject({ isEligible: false, allowanceAmount: 0 });
+    expect(
+      evaluateMonthlyDiligence('emp-kla', '2026-12', 0, 1, 0, 'FULL_TIME', 'MANAGER', 24, '2026-01-01', 0)
+    ).toMatchObject({ isEligible: false, allowanceAmount: 0 });
+    expect(
+      evaluateMonthlyDiligence('emp-kla', '2026-12', 0, 0, 1, 'FULL_TIME', 'MANAGER', 24, '2026-01-01', 0)
+    ).toMatchObject({ isEligible: false, allowanceAmount: 0 });
   });
 });

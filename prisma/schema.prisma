@@ -77,6 +77,7 @@ model Employee {
   customShiftStartTime   String?                              // e.g. "17:00" (evening) or "11:00" (split morning prep)
   customEveningStartTime String?                              // e.g. "18:00" (split evening main shift)
   morningPrepExemptLate  Boolean   @default(false)            // true => morning prep shift does not count as late
+  excludeFromSalesBonus  Boolean   @default(false)            // true => excluded from daily sales bonus headcount & payouts
   avatarUrl              String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt

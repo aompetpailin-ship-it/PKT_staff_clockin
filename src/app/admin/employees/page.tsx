@@ -117,6 +117,7 @@ export default function AdminEmployeesPage() {
         customShiftStartTime: editing.customShiftStartTime?.trim() || null,
         customEveningStartTime: editing.customEveningStartTime?.trim() || null,
         morningPrepExemptLate: Boolean(editing.morningPrepExemptLate),
+        excludeFromSalesBonus: Boolean(editing.excludeFromSalesBonus),
       };
       if (editPin.trim()) {
         payload.pinCode = editPin.trim();
@@ -135,7 +136,14 @@ export default function AdminEmployeesPage() {
         setFeedback({ type: 'error', text: json.error || 'ไม่สามารถแก้ไขข้อมูลพนักงานได้' });
         return;
       }
-      setFeedback({ type: 'success', text: `อัปเดตข้อมูล "${editing.fullName}" เรียบร้อยแล้ว` });
+      const recalcNote =
+        typeof json.recalculatedBonusDays === 'number' && json.recalculatedBonusDays > 0
+          ? ` (คำนวณโบนัสยอดขายเดือนปัจจุบันใหม่ ${json.recalculatedBonusDays} วัน)`
+          : '';
+      setFeedback({
+        type: 'success',
+        text: `อัปเดตข้อมูล "${editing.fullName}" เรียบร้อยแล้ว${recalcNote}`,
+      });
       setEditing(null);
       await loadData(includeInactive);
     } finally {
@@ -404,6 +412,11 @@ export default function AdminEmployeesPage() {
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800">
                           {emp.role}
                         </span>
+                        {emp.excludeFromSalesBonus && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            🚫 ไม่ร่วมโบนัสยอดขาย
+                          </span>
+                        )}
                         {(() => {
                           const b = formatShiftProfileBadge(emp);
                           return (
@@ -582,6 +595,24 @@ export default function AdminEmployeesPage() {
                     onChange={(e) => setEditing({ ...editing, canRoam: e.target.checked })}
                   />
                   <span>เข้างานข้ามสาขาได้</span>
+                </label>
+              </div>
+              <div className="col-span-2 bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3">
+                <label className="flex items-start gap-2 font-bold cursor-pointer text-indigo-950">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={Boolean(editing.excludeFromSalesBonus)}
+                    onChange={(e) =>
+                      setEditing({ ...editing, excludeFromSalesBonus: e.target.checked })
+                    }
+                  />
+                  <span>
+                    ไม่นับรวม / ไม่รับโบนัสยอดขาย
+                    <span className="block text-[10px] font-medium text-indigo-700 mt-0.5">
+                      ไม่นับเป็นจำนวนคนคิดเกณฑ์ยอดขาย (เปิดโอกาสให้พนักงานอื่นได้โบนัสแทน) ยังลงเวลาและคิดเบี้ยขยันตามตำแหน่งปกติ • เมื่อเปลี่ยนค่าจะคำนวณโบนัสเดือนปัจจุบันใหม่ให้อัตโนมัติ
+                    </span>
+                  </span>
                 </label>
               </div>
               <div className="col-span-2 pt-2 border-t border-[#EBE4D8] space-y-2.5">

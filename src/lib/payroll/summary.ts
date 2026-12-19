@@ -12,6 +12,7 @@ export interface PayrollEmployeeSummary {
     nickname: string | null;
     role: string;
     employmentType: string;
+    excludeFromSalesBonus: boolean;
     homeBranchId: string;
     homeBranchName: string;
     homeBranchCode: string;
@@ -150,6 +151,7 @@ export async function computeMonthlyPayrollSummary(
         nickname: true,
         role: true,
         employmentType: true,
+        excludeFromSalesBonus: true,
         homeBranchId: true,
         isActive: true,
         hiredAt: true,
@@ -278,6 +280,7 @@ export async function computeMonthlyPayrollSummary(
     }
 
     for (const att of empLogs) {
+      if (att.shiftType === 'MORNING_PREP') continue;
       if (att.status === 'LATE' || att.lateMinutes > 15) {
         lateCount += 1;
       }
@@ -356,7 +359,7 @@ export async function computeMonthlyPayrollSummary(
         absentCount,
         emp.employmentType,
         emp.role,
-        empLogs.length,
+        clockedInDateSet.size,
         firstActiveDateStr,
         halfDayLeaveCount
       );
@@ -409,6 +412,7 @@ export async function computeMonthlyPayrollSummary(
         nickname: emp.nickname,
         role: emp.role,
         employmentType: emp.employmentType,
+        excludeFromSalesBonus: Boolean(emp.excludeFromSalesBonus),
         homeBranchId: emp.homeBranchId,
         homeBranchName: emp.homeBranch?.displayNameTh || emp.homeBranch?.name || '-',
         homeBranchCode: emp.homeBranch?.code || 'N/A',
