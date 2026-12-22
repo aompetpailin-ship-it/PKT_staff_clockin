@@ -5,6 +5,7 @@ export interface DiligenceEvaluationResult {
   leaveCount: number;
   absentCount: number;
   isEligible: boolean;
+  isPendingShifts?: boolean;
   allowanceAmount: number;
   reason: string;
 }
@@ -16,7 +17,7 @@ export const MIN_MONTHLY_SHIFTS = 20; // Minimum shifts worked in a month to be 
 /**
  * Evaluates monthly diligence allowance qualification for an employee.
  * New-hire eligibility is driven dynamically by `firstActiveDateStr` (derived from `employee.hiredAt`
- * with fallback to first attendance / `createdAt` in Asia/Bangkok) and `MIN_MONTHLY_SHIFTS`.
+ * with fallback to earliest of `createdAt` / first attendance in Asia/Bangkok) and `MIN_MONTHLY_SHIFTS`.
  */
 export function evaluateMonthlyDiligence(
   employeeId: string,
@@ -29,7 +30,8 @@ export function evaluateMonthlyDiligence(
   totalShifts?: number,
   firstActiveDateStr?: string | null,
   halfDayLeaveCount: number = 0,
-  storeHolidayCount: number = 0
+  storeHolidayCount: number = 0,
+  isInProgressMonth: boolean = false
 ): DiligenceEvaluationResult {
   const isManager = role === 'MANAGER' || role === 'ADMIN';
   const targetAllowance = isManager ? 1000.0 : 500.0;
@@ -48,12 +50,9 @@ export function evaluateMonthlyDiligence(
     };
   }
 
-  // New hire check: started work after 5th of the target month, or worked fewer than effectiveMinShifts
-  const isNewHire =
-    Boolean(firstActiveDateStr && firstActiveDateStr > `${monthYear}-05`) ||
-    (totalShifts !== undefined && totalShifts < effectiveMinShifts);
-
-  if (isNewHire) {
+  // True new hire check: started work after the 5th of the target month
+  const isNewHireMidMonth = Boolean(firstActiveDateStr && firstActiveDateStr > `${monthYear}-05`);
+  if (isNewHireMidMonth) {
     return {
       employeeId,
       monthYear,
@@ -62,7 +61,7 @@ export function evaluateMonthlyDiligence(
       absentCount,
       isEligible: false,
       allowanceAmount: 0,
-      reason: `เพิ่งเริ่มงานระหว่างเดือน (เริ่มงาน ${firstActiveDateStr || '-'} ปฏิบัติงาน ${totalShifts || 0} วัน / ไม่ครบเกณฑ์ขั้นต่ำ ${effectiveMinShifts} วัน)`,
+      reason: `เพิ่งเริ่มงานระหว่างเดือน (เริ่มงาน ${firstActiveDateStr} ปฏิบัติงาน ${totalShifts || 0}/${effectiveMinShifts} วัน)`,
     };
   }
 
@@ -115,6 +114,33 @@ export function evaluateMonthlyDiligence(
       isEligible: false,
       allowanceAmount: 0,
       reason: `มาสาย ${lateCount} ครั้ง (อนุญาตสายได้ไม่เกิน 3 ครั้ง/เดือน)`,
+    };
+  }
+
+  // Existing employee has not yet reached minimum shift count
+  if (totalShifts !== undefined && totalShifts < effectiveMinShifts) {
+    if (isInProgressMonth) {
+      return {
+        employeeId,
+        monthYear,
+        lateCount,
+        leaveCount,
+        absentCount,
+        isEligible: false,
+        isPendingShifts: true,
+        allowanceAmount: 0,
+        reason: `กำลังสะสมวันทำงาน (${totalShifts}/${effectiveMinShifts} วัน)`,
+      };
+    }
+    return {
+      employeeId,
+      monthYear,
+      lateCount,
+      leaveCount,
+      absentCount,
+      isEligible: false,
+      allowanceAmount: 0,
+      reason: `วันทำงานไม่ครบเกณฑ์ขั้นต่ำ (${totalShifts}/${effectiveMinShifts} วัน)`,
     };
   }
 

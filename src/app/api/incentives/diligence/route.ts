@@ -141,12 +141,16 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
       continue;
     }
 
-    // Drive new-hire date dynamically from Employee.hiredAt (ICT) -> fallback first clock-in -> createdAt (ICT)
+    // Drive new-hire date dynamically from Employee.hiredAt (ICT) -> fallback earliest(createdAt, firstClockIn)
     const sortedLogDates = attendances.map((a) => a.dateStr).sort();
     const firstClockInDateStr = sortedLogDates.length > 0 ? sortedLogDates[0] : null;
     const hiredAtDateStr = emp.hiredAt ? getThaiDateStr(emp.hiredAt) : null;
     const createdAtDateStr = getThaiDateStr(emp.createdAt);
-    const firstActiveDateStr = hiredAtDateStr || firstClockInDateStr || createdAtDateStr;
+    const earliestKnownDateStr =
+      firstClockInDateStr && firstClockInDateStr < createdAtDateStr
+        ? firstClockInDateStr
+        : createdAtDateStr;
+    const firstActiveDateStr = hiredAtDateStr || earliestKnownDateStr;
 
     const clockedInDateSet = new Set(attendances.map((a) => a.dateStr));
     const leavesMap = new Map(leaves.map((l) => [l.dateStr, l]));
@@ -216,6 +220,7 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
       }
     }
 
+    const isInProgressMonth = monthYear === thaiDateNow.slice(0, 7);
     const evalResult = evaluateMonthlyDiligence(
       emp.id,
       monthYear,
@@ -227,7 +232,8 @@ async function computeMonthlyDiligenceReport(monthYear: string) {
       clockedInDateSet.size,
       firstActiveDateStr,
       halfDayLeaveCount,
-      empHolidayDateSet.size
+      empHolidayDateSet.size,
+      isInProgressMonth
     );
 
     report.push({

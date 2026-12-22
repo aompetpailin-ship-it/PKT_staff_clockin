@@ -307,7 +307,11 @@ export async function computeMonthlyPayrollSummary(
     const firstClockInDateStr = sortedLogDates.length > 0 ? sortedLogDates[0] : null;
     const hiredAtDateStr = emp.hiredAt ? getThaiDateStr(emp.hiredAt) : null;
     const createdAtDateStr = getThaiDateStr(emp.createdAt);
-    const firstActiveDateStr = hiredAtDateStr || firstClockInDateStr || createdAtDateStr;
+    const earliestKnownDateStr =
+      firstClockInDateStr && firstClockInDateStr < createdAtDateStr
+        ? firstClockInDateStr
+        : createdAtDateStr;
+    const firstActiveDateStr = hiredAtDateStr || earliestKnownDateStr;
 
     const empLeavesMap = new Map(empLeaves.map((l) => [l.dateStr, l]));
 
@@ -424,6 +428,7 @@ export async function computeMonthlyPayrollSummary(
         ? `✅ ผ่านเกณฑ์ (+${diligenceAmount.toLocaleString()}฿)`
         : '❌ ไม่ผ่านเกณฑ์';
     } else {
+      const isInProgressMonth = year === nowYear && month === nowMonth;
       const evalRes = evaluateMonthlyDiligence(
         emp.id,
         monthYear,
@@ -435,7 +440,8 @@ export async function computeMonthlyPayrollSummary(
         clockedInDateSet.size,
         firstActiveDateStr,
         halfDayLeaveCount,
-        empHolidayMap.size
+        empHolidayMap.size,
+        isInProgressMonth
       );
       diligenceEligible = evalRes.isEligible;
       diligenceAmount = evalRes.allowanceAmount;
@@ -444,6 +450,8 @@ export async function computeMonthlyPayrollSummary(
           ? '❌ ไม่มีสิทธิ์ (Part-Time)'
           : evalRes.isEligible
           ? `✅ ผ่านเกณฑ์ (+${diligenceAmount.toLocaleString()}฿)`
+          : evalRes.isPendingShifts
+          ? `⏳ ${evalRes.reason}`
           : `❌ Cut (${evalRes.reason})`;
     }
 

@@ -149,4 +149,44 @@ describe('Store Holiday impact on Monthly Diligence minimum shifts', () => {
     );
     expect(withTwoHolidays).toMatchObject({ isEligible: true, allowanceAmount: 500 });
   });
+
+  it('shows accumulating-shifts message for existing employees mid-month instead of new-hire wording', () => {
+    const midMonthExisting = evaluateMonthlyDiligence(
+      'emp-mint',
+      '2026-12',
+      0,
+      0,
+      0,
+      'FULL_TIME',
+      'STAFF',
+      18,
+      '2026-08-29',
+      0,
+      1,
+      true
+    );
+    expect(midMonthExisting).toMatchObject({
+      isEligible: false,
+      isPendingShifts: true,
+      allowanceAmount: 0,
+      reason: 'กำลังสะสมวันทำงาน (18/19 วัน)',
+    });
+
+    const trueNewHire = evaluateMonthlyDiligence(
+      'emp-new',
+      '2026-12',
+      0,
+      0,
+      0,
+      'FULL_TIME',
+      'STAFF',
+      10,
+      '2026-12-10',
+      0,
+      1,
+      true
+    );
+    expect(trueNewHire.isPendingShifts).toBeUndefined();
+    expect(trueNewHire.reason).toContain('เพิ่งเริ่มงานระหว่างเดือน');
+  });
 });
