@@ -41,7 +41,7 @@ export interface ShiftEvaluationInput {
 export interface ShiftEvaluationResult {
   shiftTimeStr: string;
   shiftLabel: string;
-  shiftType: 'FULL_DAY' | 'EVENING_SHIFT' | 'MORNING_PREP';
+  shiftType: 'FULL_DAY' | 'EVENING_SHIFT' | 'MORNING_PREP' | 'DAY_OFF_EVENING';
   isEveningShift: boolean;
   isExemptPrep: boolean;
   lateMinutes: number;
@@ -69,6 +69,13 @@ export function resolveShiftEvaluation(input: ShiftEvaluationInput): ShiftEvalua
     Boolean(branch.name?.includes('B4')) ||
     Boolean(branch.name?.includes('Pinklao'));
 
+  const isB2Branch =
+    branch.slug === 'thepharak' ||
+    branch.code === 'B2' ||
+    Boolean(branch.name?.includes('B2')) ||
+    Boolean(branch.name?.includes('Theprak')) ||
+    Boolean(branch.name?.includes('Thepharak'));
+
   const lateGraceMins = branch.lateGraceMins ?? 15;
   const absentCutoffMins = branch.absentCutoffMins ?? 30;
   const eveningCutoffHour =
@@ -92,7 +99,7 @@ export function resolveShiftEvaluation(input: ShiftEvaluationInput): ShiftEvalua
 
   let shiftTimeStr = defaultMorningStart;
   let shiftLabel = isB4Branch ? `กะเช้า (เริ่ม ${shiftTimeStr} น.)` : '';
-  let shiftType: 'FULL_DAY' | 'EVENING_SHIFT' | 'MORNING_PREP' = 'FULL_DAY';
+  let shiftType: 'FULL_DAY' | 'EVENING_SHIFT' | 'MORNING_PREP' | 'DAY_OFF_EVENING' = 'FULL_DAY';
   let isEveningShift = false;
   let isExemptPrep = false;
 
@@ -149,8 +156,13 @@ export function resolveShiftEvaluation(input: ShiftEvaluationInput): ShiftEvalua
 
     if (branchHasEvening && defaultBranchEveningStart && nowThaiHour >= eveningCutoffHour) {
       shiftTimeStr = defaultBranchEveningStart;
-      shiftLabel = `กะเย็น (เริ่ม ${shiftTimeStr} น.)`;
-      shiftType = 'EVENING_SHIFT';
+      if (isB2Branch) {
+        shiftLabel = `กะเย็นวันหยุด B2 (เริ่ม ${shiftTimeStr} น.)`;
+        shiftType = 'DAY_OFF_EVENING';
+      } else {
+        shiftLabel = `กะเย็น (เริ่ม ${shiftTimeStr} น.)`;
+        shiftType = 'EVENING_SHIFT';
+      }
       isEveningShift = true;
     } else if (isValidHHMM(employee.customShiftStartTime)) {
       shiftTimeStr = employee.customShiftStartTime;

@@ -8,6 +8,11 @@ import {
   computePartTimeHoursSummary,
   type PartTimeHoursSummary,
 } from '@/lib/payroll/partTimeHours';
+import {
+  computeB2WeeklyExtraPay,
+  getMonthIsoWeekFetchStart,
+  type B2WeeklyExtraPayDetail,
+} from '@/lib/payroll/b2WeeklyExtraPay';
 
 export interface PayrollEmployeeSummary {
   employee: {
@@ -25,6 +30,8 @@ export interface PayrollEmployeeSummary {
   shiftsCount: number;
   emergencyShiftsCount: number;
   emergencyPay: number;
+  extraWorkdayPay: number;
+  extraWorkdayDetails: B2WeeklyExtraPayDetail[];
   bonusAmount: number;
   bonusDaysCount: number;
   bonusDetails: Array<{
@@ -75,6 +82,7 @@ export interface MonthlyPayrollSummary {
     totalBonus: number;
     totalDiligence: number;
     totalEmergencyPay: number;
+    totalExtraWorkdayPay: number;
     totalExtraPay: number;
     totalWeekendDeduction: number;
     grandTotalNet: number;
@@ -148,7 +156,10 @@ export async function computeMonthlyPayrollSummary(
     };
   }
 
-  const [employees, attendances, leaves, bonusPayouts, savedDiligences, storeHolidays] = await Promise.all([
+  const isoWeekStart = getMonthIsoWeekFetchStart(monthYear);
+  const monthStartStr = `${monthYear}-01`;
+
+  const [employees, attendances, weekLeadAttendances, leaves, bonusPayouts, savedDiligences, storeHolidays] = await Promise.all([
     prisma.employee.findMany({
       where: branchId ? { homeBranchId: branchId } : {},
       select: {
@@ -163,7 +174,7 @@ export async function computeMonthlyPayrollSummary(
         hiredAt: true,
         createdAt: true,
         homeBranch: {
-          select: { id: true, code: true, name: true, displayNameTh: true },
+          select: { id: true, code: true, slug: true, name: true, displayNameTh: true },
         },
       },
       orderBy: { fullName: 'asc' },
@@ -186,6 +197,21 @@ export async function computeMonthlyPayrollSummary(
         },
       },
     }),
+    isoWeekStart < monthStartStr
+      ? prisma.attendance.findMany({
+          where: {
+            dateStr: {
+              gte: isoWeekStart,
+              lt: monthStartStr,
+            },
+          },
+          select: {
+            employeeId: true,
+            dateStr: true,
+            shiftType: true,
+          },
+        })
+      : Promise.resolve([]),
     prisma.leaveRecord.findMany({
       where: { dateStr: { startsWith: monthYear } },
     }),
@@ -228,6 +254,13 @@ export async function computeMonthlyPayrollSummary(
     const list = attByEmp.get(att.employeeId) || [];
     list.push(att);
     attByEmp.set(att.employeeId, list);
+  }
+
+  const leadAttByEmp = new Map<string, Array<{ dateStr: string; shiftType: string }>>();
+  for (const att of weekLeadAttendances) {
+    const list = leadAttByEmp.get(att.employeeId) || [];
+    list.push({ dateStr: att.dateStr, shiftType: att.shiftType });
+    leadAttByEmp.set(att.employeeId, list);
   }
 
   const leavesByEmp = new Map<string, typeof leaves>();
@@ -445,7 +478,22 @@ export async function computeMonthlyPayrollSummary(
     }
 
     const emergencyPay = emergencyShiftsCount * 200;
-    const totalExtraPay = roundMoney(bonusAmount + diligenceAmount + emergencyPay);
+    const b2ExtraRes = computeB2WeeklyExtraPay({
+      monthYear,
+      employee: {
+        role: emp.role,
+        employmentType: emp.employmentType,
+        homeBranchCode: emp.homeBranch?.code,
+        homeBranchSlug: emp.homeBranch?.slug,
+        homeBranchName: emp.homeBranch?.name,
+      },
+      attendances: [
+        ...(leadAttByEmp.get(emp.id) || []),
+        ...empLogs.map((l) => ({ dateStr: l.dateStr, shiftType: l.shiftType })),
+      ],
+    });
+    const extraWorkdayPay = b2ExtraRes.totalPay;
+    const totalExtraPay = roundMoney(bonusAmount + diligenceAmount + emergencyPay + extraWorkdayPay);
     const totalNetPay = roundMoney(totalExtraPay - totalWeekendDeduction);
 
     const partTimeHours =
@@ -479,6 +527,8 @@ export async function computeMonthlyPayrollSummary(
       shiftsCount,
       emergencyShiftsCount,
       emergencyPay,
+      extraWorkdayPay,
+      extraWorkdayDetails: b2ExtraRes.details,
       bonusAmount,
       bonusDaysCount: bonusDetails.length,
       bonusDetails,
@@ -525,6 +575,9 @@ function summarizeTotals(
     totalBonus: roundMoney(fullTimePayroll.reduce((s, r) => s + r.bonusAmount, 0)),
     totalDiligence: roundMoney(fullTimePayroll.reduce((s, r) => s + r.diligenceAmount, 0)),
     totalEmergencyPay: roundMoney(fullTimePayroll.reduce((s, r) => s + r.emergencyPay, 0)),
+    totalExtraWorkdayPay: roundMoney(
+      fullTimePayroll.reduce((s, r) => s + (r.extraWorkdayPay || 0), 0)
+    ),
     totalExtraPay: roundMoney(fullTimePayroll.reduce((s, r) => s + r.totalExtraPay, 0)),
     totalWeekendDeduction: roundMoney(
       fullTimePayroll.reduce((s, r) => s + r.totalWeekendDeduction, 0)

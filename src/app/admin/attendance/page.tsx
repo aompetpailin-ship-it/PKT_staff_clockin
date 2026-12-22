@@ -450,6 +450,7 @@ export default function AdminAttendancePage() {
                 <option value="HALF_DAY">ครึ่งวัน (HALF_DAY)</option>
                 <option value="COVER_SHIFT">เข้ากะแทน +200฿ (COVER_SHIFT)</option>
                 <option value="EMERGENCY_COVER">กะฉุกเฉิน +200฿ (EMERGENCY_COVER)</option>
+                <option value="DAY_OFF_EVENING">🌙 กะเย็นวันหยุด B2 (16:00-16:15 • DAY_OFF_EVENING)</option>
               </select>
 
               <input
@@ -580,8 +581,16 @@ export default function AdminAttendancePage() {
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-800 mr-1">
                             {log.status}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800">
-                            {log.shiftType || 'FULL_DAY'}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              log.shiftType === 'DAY_OFF_EVENING'
+                                ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                                : 'bg-orange-50 text-orange-800'
+                            }`}
+                          >
+                            {log.shiftType === 'DAY_OFF_EVENING'
+                              ? '🌙 กะเย็นวันหยุด B2'
+                              : log.shiftType || 'FULL_DAY'}
                           </span>
                         </td>
                         <td className="p-2.5 text-stone-600 max-w-xs truncate">
@@ -887,6 +896,9 @@ export default function AdminAttendancePage() {
                   <option value="HALF_DAY">HALF_DAY</option>
                   <option value="COVER_SHIFT">COVER_SHIFT</option>
                   <option value="EMERGENCY_COVER">EMERGENCY_COVER</option>
+                  <option value="DAY_OFF_EVENING">🌙 กะเย็นวันหยุด B2 (DAY_OFF_EVENING)</option>
+                  <option value="EVENING_SHIFT">EVENING_SHIFT</option>
+                  <option value="MORNING_PREP">MORNING_PREP</option>
                 </select>
               </div>
             </div>

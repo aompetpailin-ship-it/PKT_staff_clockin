@@ -59,6 +59,7 @@ export function isHalfDayOrCoverAttendance(
     shiftType === 'HALF_DAY' ||
     shiftType === 'COVER_SHIFT' ||
     shiftType === 'EMERGENCY_COVER' ||
+    shiftType === 'DAY_OFF_EVENING' ||
     att.status === 'COVER_SHIFT' ||
     att.status === 'HALF_DAY' ||
     hasHalfDayLeave ||

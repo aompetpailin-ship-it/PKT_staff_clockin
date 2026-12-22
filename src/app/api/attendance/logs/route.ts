@@ -33,7 +33,15 @@ const createManualAttendanceSchema = z.object({
     .enum(['ON_TIME', 'LATE', 'ABSENT', 'LEAVE', 'COVER_SHIFT', 'HALF_DAY'])
     .default('ON_TIME'),
   shiftType: z
-    .enum(['FULL_DAY', 'HALF_DAY', 'COVER_SHIFT', 'EMERGENCY_COVER'])
+    .enum([
+      'FULL_DAY',
+      'HALF_DAY',
+      'COVER_SHIFT',
+      'EMERGENCY_COVER',
+      'EVENING_SHIFT',
+      'MORNING_PREP',
+      'DAY_OFF_EVENING',
+    ])
     .optional(),
   lateMinutes: z.coerce.number().int().min(0).max(720).default(0),
   notes: z.string().max(400).optional().default(''),
@@ -56,7 +64,15 @@ const patchAttendanceSchema = z.object({
     .enum(['ON_TIME', 'LATE', 'ABSENT', 'LEAVE', 'COVER_SHIFT', 'HALF_DAY'])
     .optional(),
   shiftType: z
-    .enum(['FULL_DAY', 'HALF_DAY', 'COVER_SHIFT', 'EMERGENCY_COVER'])
+    .enum([
+      'FULL_DAY',
+      'HALF_DAY',
+      'COVER_SHIFT',
+      'EMERGENCY_COVER',
+      'EVENING_SHIFT',
+      'MORNING_PREP',
+      'DAY_OFF_EVENING',
+    ])
     .optional(),
   lateMinutes: z.coerce.number().int().min(0).max(720).optional(),
   notes: z.string().max(400).nullable().optional(),

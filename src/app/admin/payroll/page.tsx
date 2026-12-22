@@ -189,6 +189,7 @@ export default function AdminPayrollPage() {
       'เบี้ยขยัน (บาท)',
       'โบนัสยอดขาย (บาท)',
       'ค่ากะฉุกเฉิน (บาท)',
+      'ค่าวันทำเกิน/กะเย็น B2 (บาท)',
       'รวมเงินพิเศษ (บาท)',
       'หักหยุดเสาร์อาทิตย์ (บาท)',
       'ยอดจ่ายสุทธิ (บาท)',
@@ -209,6 +210,7 @@ export default function AdminPayrollPage() {
       r.diligenceAmount,
       r.bonusAmount,
       r.emergencyPay,
+      r.extraWorkdayPay || 0,
       r.totalExtraPay,
       r.totalWeekendDeduction,
       r.totalNetPay,
@@ -309,7 +311,7 @@ export default function AdminPayrollPage() {
 
       {/* Totals Strip */}
       {totals && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
           <div className="bg-white border border-[#EBE4D8] rounded-2xl p-3.5">
             <p className="text-[11px] font-bold text-stone-500">โบนัสยอดขายรวม</p>
             <p className="text-lg font-black text-emerald-700">฿{totals.totalBonus.toLocaleString()}</p>
@@ -321,6 +323,12 @@ export default function AdminPayrollPage() {
           <div className="bg-white border border-[#EBE4D8] rounded-2xl p-3.5">
             <p className="text-[11px] font-bold text-stone-500">ค่ากะฉุกเฉิน/แทน</p>
             <p className="text-lg font-black text-sky-700">฿{totals.totalEmergencyPay.toLocaleString()}</p>
+          </div>
+          <div className="bg-white border border-[#EBE4D8] rounded-2xl p-3.5">
+            <p className="text-[11px] font-bold text-stone-500">ทำเกิน/กะเย็น B2</p>
+            <p className="text-lg font-black text-indigo-700">
+              ฿{(totals.totalExtraWorkdayPay || 0).toLocaleString()}
+            </p>
           </div>
           <div className="bg-white border border-[#EBE4D8] rounded-2xl p-3.5">
             <p className="text-[11px] font-bold text-stone-500">หักหยุด ส.-อา.</p>
@@ -351,6 +359,7 @@ export default function AdminPayrollPage() {
                   <th className="p-2.5 text-right">โบนัสยอดขาย</th>
                   <th className="p-2.5 text-right">เบี้ยขยัน</th>
                   <th className="p-2.5 text-right">กะฉุกเฉิน</th>
+                  <th className="p-2.5 text-right">ทำเกิน/กะเย็น B2</th>
                   <th className="p-2.5 text-right">หัก ส.-อา.</th>
                   <th className="p-2.5 text-right">สุทธิ</th>
                 </tr>
@@ -388,6 +397,26 @@ export default function AdminPayrollPage() {
                     </td>
                     <td className="p-2.5 text-right font-bold text-sky-700">
                       +฿{row.emergencyPay.toLocaleString()}
+                    </td>
+                    <td className="p-2.5 text-right font-bold text-indigo-700">
+                      {(row.extraWorkdayPay || 0) > 0 ? (
+                        <>
+                          +฿{(row.extraWorkdayPay || 0).toLocaleString()}
+                          {Array.isArray(row.extraWorkdayDetails) &&
+                            row.extraWorkdayDetails.length > 0 && (
+                              <div className="text-[10px] text-indigo-500 font-normal">
+                                {row.extraWorkdayDetails
+                                  .map(
+                                    (d: any) =>
+                                      `${d.type === 'EVENING_7TH_DAY' ? 'กะเย็น' : '7วัน'} +${d.amount}`
+                                  )
+                                  .join(', ')}
+                              </div>
+                            )}
+                        </>
+                      ) : (
+                        <span className="text-stone-300 font-normal">0</span>
+                      )}
                     </td>
                     <td className="p-2.5 text-right font-bold text-red-600">
                       {row.totalWeekendDeduction > 0
