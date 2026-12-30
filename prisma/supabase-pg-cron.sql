@@ -53,3 +53,23 @@ SELECT cron.schedule(
   );
   $$
 );
+
+-- Job 3 (Optional exact-minute 10:00 ICT): Monthly Payroll Flex Summary on 1st of month (03:00 UTC)
+SELECT cron.unschedule(jobid)
+FROM cron.job
+WHERE jobname IN ('pkt_monthly_payroll_summary_1000_ict');
+
+SELECT cron.schedule(
+  'pkt_monthly_payroll_summary_1000_ict',
+  '0 3 1 * *',
+  $$
+  SELECT net.http_post(
+    url := '<YOUR_APP_URL>/api/payroll/monthly-line-summary',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'Authorization', 'Bearer <YOUR_CRON_SECRET>'
+    ),
+    body := '{}'::jsonb
+  );
+  $$
+);

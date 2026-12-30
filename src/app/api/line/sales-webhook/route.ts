@@ -12,6 +12,10 @@ import {
   parseSalesInput,
 } from '@/lib/sales/parser';
 import { parseThaiMonthQuery } from '@/lib/sales/thaiMonthParser';
+import {
+  buildMonthlyPayrollFlexMessage,
+  getPreviousMonthYear,
+} from '@/lib/payroll/monthlyLineSummary';
 import { saveDailySales } from '@/lib/sales/saveDailySales';
 import {
   ActiveBranchConfig,
@@ -374,6 +378,52 @@ async function handleTextEvent(
   const dmAuth = isGroup
     ? { role: 'PARTNER' as DmAuthRole, appUserId: null, username: null }
     : await resolveDmAuth(userId);
+
+  // 2.5 Admin-only DM command: Monthly Staff Attendance & Payroll Flex Carousel (FREE Reply API)
+  const payrollCmdMatch = text.match(
+    /^(?:สรุปเข้างาน|สรุปเงินเดือน|สรุปพนักงาน|สรุปโบนัส|payroll)(?:\s*(.*))?$/i
+  );
+  if (payrollCmdMatch) {
+    if (isGroup || dmAuth.role !== 'ADMIN') {
+      await replyLineMessages(
+        'SALES_OA',
+        replyToken,
+        [
+          {
+            type: 'text',
+            text: '🔒 คำสั่งสรุปเข้างานและเงินพิเศษพนักงานใช้ได้เฉพาะ Admin ในแชทส่วนตัวเท่านั้นค่ะ',
+          },
+        ],
+        'cmd_payroll_denied'
+      );
+      return;
+    }
+
+    const arg = (payrollCmdMatch[1] || '').trim();
+    const todayIso = getThaiDateStr();
+    const currMonth = todayIso.slice(0, 7);
+    const currDay = parseInt(todayIso.slice(8, 10), 10);
+
+    let targetMonth = currDay <= 5 ? getPreviousMonthYear(currMonth) : currMonth;
+    if (arg) {
+      if (/^(?:เดือนที่แล้ว|เดือนก่อน)$/i.test(arg)) {
+        targetMonth = getPreviousMonthYear(currMonth);
+      } else if (/^(?:เดือนนี้)$/i.test(arg)) {
+        targetMonth = currMonth;
+      } else if (/^\d{4}-\d{2}$/.test(arg)) {
+        targetMonth = arg;
+      } else {
+        const parsedMonth = parseThaiMonthQuery(arg);
+        if (parsedMonth) {
+          targetMonth = parsedMonth.monthYear;
+        }
+      }
+    }
+
+    const { message } = await buildMonthlyPayrollFlexMessage(targetMonth);
+    await replyLineMessages('SALES_OA', replyToken, [message], 'cmd_payroll_summary_admin');
+    return;
+  }
 
   // 3. Report Query Commands (Group & DM — always FREE Reply API)
   // 3.0 Today / Latest Daily Report

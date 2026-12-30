@@ -22,6 +22,7 @@ export default function AdminPayrollPage() {
   const [showUnlockModal, setShowUnlockModal] = useState(false);
   const [unlockReason, setUnlockReason] = useState('');
   const [lockingAction, setLockingAction] = useState(false);
+  const [sendingLineSummary, setSendingLineSummary] = useState(false);
 
   // Expanded Part-Time & Full-Time daily breakdown state
   const [expandedPtIds, setExpandedPtIds] = useState<Record<string, boolean>>({});
@@ -172,6 +173,39 @@ export default function AdminPayrollPage() {
     }
   };
 
+  const handleSendLineSummary = async () => {
+    if (
+      !confirm(
+        `ต้องการส่งสรุปเข้างานและเงินพิเศษประจำเดือน ${monthYear} (Flex Card แยก 4 สาขา) เข้าแชทส่วนตัว Admin ทาง LINE ใช่หรือไม่?`
+      )
+    ) {
+      return;
+    }
+    setSendingLineSummary(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/payroll/monthly-line-summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ monthYear, force: true }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setFeedback({
+          type: 'error',
+          text: json.error || 'ไม่สามารถส่งสรุปเข้างานเข้า LINE ได้',
+        });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text: json.message || `ส่งสรุปเข้างานเดือน ${monthYear} เข้า LINE เรียบร้อยแล้ว`,
+      });
+    } finally {
+      setSendingLineSummary(false);
+    }
+  };
+
   const handleExportCsv = () => {
     if (!summary) return;
     const allRows = [...(summary.fullTimePayroll || []), ...(summary.partTimePayroll || [])];
@@ -292,6 +326,14 @@ export default function AdminPayrollPage() {
               🔒 ล็อกงวดจ่ายเงินเดือน
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleSendLineSummary}
+            disabled={sendingLineSummary}
+            className="px-3.5 py-2 rounded-2xl bg-[#06C755] hover:bg-[#05B34C] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+          >
+            {sendingLineSummary ? 'กำลังส่ง LINE...' : '📤 ส่งสรุปเข้า LINE'}
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}

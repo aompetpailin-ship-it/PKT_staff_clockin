@@ -7,6 +7,7 @@ import {
   MorningDigestBranchAlert,
   sendLineMorningDigestAlert,
 } from '@/lib/line';
+import { maybeTriggerAutoMonthlyPayrollSummary } from '@/lib/payroll/monthlyLineSummary';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -275,6 +276,12 @@ async function handleAudit(request: Request) {
       }
     }
 
+    // Auto-trigger monthly payroll Flex summary on 1st of month (~10:00 ICT) or month-end all-branch holiday (e.g. Dec 31)
+    const monthlyPayrollSummaryResult = await maybeTriggerAutoMonthlyPayrollSummary({
+      now,
+      triggerSource: 'cron_monthly_payroll_summary',
+    });
+
     return NextResponse.json({
       success: true,
       message: `ประมวลผลเช็กพนักงานกะเช้า (${auditedAtBkk} น.) เรียบร้อยแล้ว`,
@@ -282,6 +289,7 @@ async function handleAudit(request: Request) {
       auditedAtBkk,
       understaffedBranchCount: digestAlerts.length,
       lineDigestResult: lineResult,
+      monthlyPayrollSummaryResult,
       auditResults,
     });
   } catch (error) {

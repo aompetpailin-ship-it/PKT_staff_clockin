@@ -11,6 +11,7 @@ import {
   previewDailyBonusCalculation,
   recalculateDailyBonus,
 } from '@/lib/payroll/recalculateDailyBonus';
+import { maybeTriggerAutoMonthlyPayrollSummary } from '@/lib/payroll/monthlyLineSummary';
 
 export const ALLOWED_DAILY_SALES_CHANNELS = [
   'storefront',
@@ -134,7 +135,7 @@ export async function saveDailySales(
   const source = input.source ?? 'WEB_ADMIN';
   const actorName = input.recordedBy || source;
 
-  return prisma.$transaction(async (tx) => {
+  const savedResult = await prisma.$transaction(async (tx) => {
     // 1. Serialize concurrent writes for the same (branchId, dateStr)
     await acquireBranchDateLock(tx, input.branchId, input.dateStr);
 
@@ -415,4 +416,12 @@ export async function saveDailySales(
       payoutsCount: recalc?.payoutsCount ?? 0,
     };
   });
+
+  // Non-blocking check: if this was the final missing branch's last-day sales on the 1st (or Dec 31 holiday),
+  // automatically send the deferred monthly payroll LINE Flex summary!
+  await maybeTriggerAutoMonthlyPayrollSummary({
+    triggerSource: 'post_sales_monthly_payroll_summary',
+  }).catch((err) => console.error('[Post-Sales Monthly Payroll Summary Hook Error]', err));
+
+  return savedResult;
 }
