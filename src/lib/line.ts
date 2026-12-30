@@ -14,14 +14,34 @@ import {
   LineSendResult,
   multicastLineMessages,
 } from '@/lib/line/client';
-import { LinePushPriority } from '@/lib/line/quotaGuard';
+import {
+  getLineChannelAccessToken,
+  LineOaType,
+  LinePushPriority,
+} from '@/lib/line/quotaGuard';
 
-async function resolveClockinAdminUserIds(): Promise<string[]> {
+function resolveClockinAlertOaType(): LineOaType {
+  if (
+    process.env.LINE_CLOCKIN_FORCE_SEPARATE_OA !== '1' &&
+    Boolean(getLineChannelAccessToken('SALES_OA'))
+  ) {
+    return 'SALES_OA';
+  }
+  return 'CLOCKIN_OA';
+}
+
+async function resolveClockinAdminUserIds(oaType: LineOaType): Promise<string[]> {
   const envRaw =
-    process.env.LINE_CLOCKIN_ADMIN_USER_IDS ||
-    process.env.LINE_ADMIN_USER_IDS ||
-    process.env.LINE_ADMIN_USER_ID ||
-    '';
+    oaType === 'SALES_OA'
+      ? process.env.LINE_SALES_ADMIN_USER_IDS ||
+        process.env.LINE_CLOCKIN_ADMIN_USER_IDS ||
+        process.env.LINE_ADMIN_USER_IDS ||
+        process.env.LINE_ADMIN_USER_ID ||
+        ''
+      : process.env.LINE_CLOCKIN_ADMIN_USER_IDS ||
+        process.env.LINE_ADMIN_USER_IDS ||
+        process.env.LINE_ADMIN_USER_ID ||
+        '';
 
   const envIds = envRaw
     .split(',')
@@ -60,10 +80,11 @@ export async function sendLineGroupNotification(
     idempotencyKey?: string;
   }
 ): Promise<LineSendResult> {
-  const adminUserIds = await resolveClockinAdminUserIds();
+  const oaType = resolveClockinAlertOaType();
+  const adminUserIds = await resolveClockinAdminUserIds(oaType);
   if (adminUserIds.length === 0) {
     console.log(
-      '[LINE Clock-in OA] No LINE_CLOCKIN_ADMIN_USER_IDS configured. Skipping targeted admin push.'
+      `[LINE ${oaType}] No admin LINE user IDs configured. Skipping targeted admin push.`
     );
     return { ok: false, skipped: true, chargedCount: 0, reason: 'NO_ADMIN_RECIPIENTS' };
   }
@@ -83,7 +104,7 @@ export async function sendLineGroupNotification(
     });
   }
 
-  return multicastLineMessages('CLOCKIN_OA', adminUserIds, messages, {
+  return multicastLineMessages(oaType, adminUserIds, messages, {
     triggerSource: opts?.triggerSource || 'clockin_alert',
     priority: opts?.priority || 'STANDARD',
     idempotencyKey: opts?.idempotencyKey,
