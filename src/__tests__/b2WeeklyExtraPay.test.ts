@@ -150,20 +150,19 @@ describe('B2 Weekly Extra Pay (+450 full 7th day / +250 evening 7th day)', () =>
     ]);
   });
 
-  it('pays 0 when a week has only 6 days worked even if one was DAY_OFF_EVENING, and excludes managers & non-B2 staff', () => {
-    const sixDaysWithEvening = computeB2WeeklyExtraPay({
+  it('pays +250 for DAY_OFF_EVENING even in a partial/holiday week (e.g. Dec 28 in W53), and excludes managers & non-B2 staff', () => {
+    const partialHolidayWeekEvening = computeB2WeeklyExtraPay({
       monthYear: '2026-12',
       employee: { role: 'STAFF', employmentType: 'FULL_TIME', homeBranchCode: 'B2' },
       attendances: [
-        { dateStr: '2026-12-14', shiftType: 'FULL_DAY' },
-        { dateStr: '2026-12-15', shiftType: 'FULL_DAY' },
-        { dateStr: '2026-12-16', shiftType: 'DAY_OFF_EVENING' },
-        { dateStr: '2026-12-18', shiftType: 'FULL_DAY' },
-        { dateStr: '2026-12-19', shiftType: 'FULL_DAY' },
-        { dateStr: '2026-12-20', shiftType: 'FULL_DAY' },
+        { dateStr: '2026-12-28', shiftType: 'DAY_OFF_EVENING' },
+        { dateStr: '2026-12-29', shiftType: 'FULL_DAY' },
+        { dateStr: '2026-12-30', shiftType: 'FULL_DAY' },
       ],
     });
-    expect(sixDaysWithEvening.totalPay).toBe(0);
+    expect(partialHolidayWeekEvening.totalPay).toBe(250);
+    expect(partialHolidayWeekEvening.evening7thDayWeeks).toBe(1);
+    expect(partialHolidayWeekEvening.full7thDayWeeks).toBe(0);
 
     const sevenFullDays = [
       '2026-12-14',

@@ -28,6 +28,9 @@ export interface PayrollEmployeeSummary {
     isActive: boolean;
   };
   shiftsCount: number;
+  fullDayShiftsCount: number;
+  eveningCoverShiftsCount: number;
+  workedDaysCount: number;
   emergencyShiftsCount: number;
   emergencyPay: number;
   extraWorkdayPay: number;
@@ -62,6 +65,17 @@ export interface PayrollEmployeeSummary {
     dayName: string;
     isWeekend: boolean;
     penaltyAmount: number;
+  }>;
+  attendanceDetails: Array<{
+    id: string;
+    dateStr: string;
+    branchLabel: string;
+    clockInTime: string;
+    clockOutTime: string | null;
+    shiftType: string;
+    status: string;
+    lateMinutes: number;
+    notes: string | null;
   }>;
   totalNetPay: number;
   partTimeHours?: PartTimeHoursSummary;
@@ -464,11 +478,16 @@ export async function computeMonthlyPayrollSummary(
         : roundMoney(dayOffDetails.reduce((sum, d) => sum + d.penaltyAmount, 0));
 
     let shiftsCount = 0;
+    let fullDayShiftsCount = 0;
+    let eveningCoverShiftsCount = 0;
     let emergencyShiftsCount = 0;
     for (const l of empLogs) {
       const leaveOnDate = empLeavesMap.get(l.dateStr);
       const hasHalfDayLeave = Boolean(leaveOnDate && leaveOnDate.leaveType.includes('HALF_DAY'));
       const isHalf = isHalfDayOrCoverAttendance(l, hasHalfDayLeave);
+      if (l.shiftType === 'DAY_OFF_EVENING') {
+        eveningCoverShiftsCount += 1;
+      }
       if (isHalf) {
         shiftsCount += 0.5;
         if (
@@ -482,8 +501,42 @@ export async function computeMonthlyPayrollSummary(
         }
       } else {
         shiftsCount += 1.0;
+        fullDayShiftsCount += 1;
       }
     }
+
+    const attendanceDetails = empLogs
+      .slice()
+      .sort(
+        (a, b) =>
+          a.dateStr.localeCompare(b.dateStr) ||
+          new Date(a.clockInAt).getTime() - new Date(b.clockInAt).getTime()
+      )
+      .map((l) => ({
+        id: l.id,
+        dateStr: l.dateStr,
+        branchLabel: l.branch
+          ? `${l.branch.code} ${l.branch.displayNameTh || l.branch.name}`
+          : '-',
+        clockInTime: new Date(l.clockInAt).toLocaleTimeString('th-TH', {
+          timeZone: 'Asia/Bangkok',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
+        clockOutTime: l.clockOutAt
+          ? new Date(l.clockOutAt).toLocaleTimeString('th-TH', {
+              timeZone: 'Asia/Bangkok',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            })
+          : null,
+        shiftType: l.shiftType || 'FULL_DAY',
+        status: l.status,
+        lateMinutes: l.lateMinutes || 0,
+        notes: l.notes || null,
+      }));
 
     const emergencyPay = emergencyShiftsCount * 200;
     const b2ExtraRes = computeB2WeeklyExtraPay({
@@ -533,6 +586,9 @@ export async function computeMonthlyPayrollSummary(
         isActive: emp.isActive,
       },
       shiftsCount,
+      fullDayShiftsCount,
+      eveningCoverShiftsCount,
+      workedDaysCount: clockedInDateSet.size,
       emergencyShiftsCount,
       emergencyPay,
       extraWorkdayPay,
@@ -552,6 +608,7 @@ export async function computeMonthlyPayrollSummary(
       weekendDaysOffCount,
       totalWeekendDeduction,
       dayOffDetails,
+      attendanceDetails,
       totalNetPay,
       ...(partTimeHours ? { partTimeHours } : {}),
     });

@@ -23,8 +23,9 @@ export default function AdminPayrollPage() {
   const [unlockReason, setUnlockReason] = useState('');
   const [lockingAction, setLockingAction] = useState(false);
 
-  // Expanded Part-Time daily breakdown state
+  // Expanded Part-Time & Full-Time daily breakdown state
   const [expandedPtIds, setExpandedPtIds] = useState<Record<string, boolean>>({});
+  const [expandedFtIds, setExpandedFtIds] = useState<Record<string, boolean>>({});
 
   const loadData = useCallback(async (targetMonth: string, targetBranch: string) => {
     setLoading(true);
@@ -182,6 +183,8 @@ export default function AdminPayrollPage() {
       'สาขาประจำ',
       'ประเภทจ้างงาน',
       'จำนวนกะเข้างาน',
+      'วันทำงานเต็มวัน (วัน)',
+      'กะเย็นวันหยุด B2 (กะ)',
       'ชั่วโมงเรทปกติ (ชม.)',
       'ชั่วโมง OT (ชม.)',
       'ชั่วโมงทำงานรวม (ชม.)',
@@ -203,6 +206,8 @@ export default function AdminPayrollPage() {
       escapeCell(r.employee.homeBranchName),
       escapeCell(r.employee.employmentType === 'PART_TIME' ? 'Part-Time' : 'Full-Time'),
       r.shiftsCount,
+      r.fullDayShiftsCount ?? '',
+      r.eveningCoverShiftsCount ?? '',
       r.partTimeHours ? r.partTimeHours.regularHours : '',
       r.partTimeHours ? r.partTimeHours.otHours : '',
       r.partTimeHours ? r.partTimeHours.totalHours : '',
@@ -362,72 +367,214 @@ export default function AdminPayrollPage() {
                   <th className="p-2.5 text-right">ทำเกิน/กะเย็น B2</th>
                   <th className="p-2.5 text-right">หัก ส.-อา.</th>
                   <th className="p-2.5 text-right">สุทธิ</th>
+                  <th className="p-2.5 text-right">รายวัน</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1EBE2]">
-                {fullTimeRows.map((row: any) => (
-                  <tr key={row.employee.id} className="hover:bg-[#FCFAF7]">
-                    <td className="p-2.5">
-                      <div className="font-extrabold text-stone-900 flex items-center gap-1.5 flex-wrap">
-                        <span>
-                          {row.employee.fullName} ({row.employee.nickname || '-'})
-                        </span>
-                        {row.employee.excludeFromSalesBonus && (
-                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
-                            ไม่ร่วมโบนัสยอดขาย
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-stone-500">{row.diligenceStatus}</div>
-                    </td>
-                    <td className="p-2.5 font-bold text-stone-700">{row.employee.homeBranchName}</td>
-                    <td className="p-2.5 text-center font-mono font-bold">{row.shiftsCount}</td>
-                    <td className="p-2.5 text-right font-bold text-emerald-700">
-                      {row.employee.excludeFromSalesBonus && row.bonusAmount === 0 ? (
-                        <span className="text-stone-400 font-semibold text-[11px]">ยกเว้น</span>
-                      ) : (
-                        <>
-                          +฿{row.bonusAmount.toLocaleString()}
-                          <div className="text-[10px] text-stone-400">{row.bonusDaysCount} วัน</div>
-                        </>
-                      )}
-                    </td>
-                    <td className="p-2.5 text-right font-bold text-[#EA580C]">
-                      +฿{row.diligenceAmount.toLocaleString()}
-                    </td>
-                    <td className="p-2.5 text-right font-bold text-sky-700">
-                      +฿{row.emergencyPay.toLocaleString()}
-                    </td>
-                    <td className="p-2.5 text-right font-bold text-indigo-700">
-                      {(row.extraWorkdayPay || 0) > 0 ? (
-                        <>
-                          +฿{(row.extraWorkdayPay || 0).toLocaleString()}
-                          {Array.isArray(row.extraWorkdayDetails) &&
-                            row.extraWorkdayDetails.length > 0 && (
-                              <div className="text-[10px] text-indigo-500 font-normal">
-                                {row.extraWorkdayDetails
-                                  .map(
-                                    (d: any) =>
-                                      `${d.type === 'EVENING_7TH_DAY' ? 'กะเย็น' : '7วัน'} +${d.amount}`
-                                  )
-                                  .join(', ')}
+                {fullTimeRows.map((row: any) => {
+                  const isExpanded = Boolean(expandedFtIds[row.employee.id]);
+                  const fullDays = row.fullDayShiftsCount ?? row.shiftsCount;
+                  const eveCovers = row.eveningCoverShiftsCount ?? 0;
+                  const attList = Array.isArray(row.attendanceDetails) ? row.attendanceDetails : [];
+                  const dayOffList = Array.isArray(row.dayOffDetails) ? row.dayOffDetails : [];
+                  return (
+                    <React.Fragment key={row.employee.id}>
+                      <tr className="hover:bg-[#FCFAF7]">
+                        <td className="p-2.5">
+                          <div className="font-extrabold text-stone-900 flex items-center gap-1.5 flex-wrap">
+                            <span>
+                              {row.employee.fullName} ({row.employee.nickname || '-'})
+                            </span>
+                            {row.employee.excludeFromSalesBonus && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                ไม่ร่วมโบนัสยอดขาย
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-stone-500">{row.diligenceStatus}</div>
+                        </td>
+                        <td className="p-2.5 font-bold text-stone-700">{row.employee.homeBranchName}</td>
+                        <td className="p-2.5 text-center font-mono font-bold">
+                          <div>{row.shiftsCount}</div>
+                          <div className="text-[10px] text-stone-500 font-sans font-semibold">
+                            {eveCovers > 0
+                              ? `${fullDays} เต็มวัน + ${eveCovers} กะเย็น`
+                              : `${fullDays} วัน`}
+                          </div>
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-emerald-700">
+                          {row.employee.excludeFromSalesBonus && row.bonusAmount === 0 ? (
+                            <span className="text-stone-400 font-semibold text-[11px]">ยกเว้น</span>
+                          ) : (
+                            <>
+                              +฿{row.bonusAmount.toLocaleString()}
+                              <div className="text-[10px] text-stone-400">{row.bonusDaysCount} วัน</div>
+                            </>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-[#EA580C]">
+                          +฿{row.diligenceAmount.toLocaleString()}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-sky-700">
+                          +฿{row.emergencyPay.toLocaleString()}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-indigo-700">
+                          {(row.extraWorkdayPay || 0) > 0 ? (
+                            <>
+                              +฿{(row.extraWorkdayPay || 0).toLocaleString()}
+                              {Array.isArray(row.extraWorkdayDetails) &&
+                                row.extraWorkdayDetails.length > 0 && (
+                                  <div className="text-[10px] text-indigo-500 font-normal">
+                                    {row.extraWorkdayDetails
+                                      .map(
+                                        (d: any) =>
+                                          `${d.type === 'EVENING_7TH_DAY' ? 'กะเย็น' : '7วัน'} +${d.amount}`
+                                      )
+                                      .join(', ')}
+                                  </div>
+                                )}
+                            </>
+                          ) : (
+                            <span className="text-stone-300 font-normal">0</span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-red-600">
+                          {row.totalWeekendDeduction > 0
+                            ? `-฿${row.totalWeekendDeduction.toLocaleString()}`
+                            : '0'}
+                        </td>
+                        <td className="p-2.5 text-right font-black text-stone-900">
+                          ฿{row.totalNetPay.toLocaleString()}
+                        </td>
+                        <td className="p-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedFtIds((prev) => ({
+                                ...prev,
+                                [row.employee.id]: !prev[row.employee.id],
+                              }))
+                            }
+                            className="px-2 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            {isExpanded ? 'ซ่อน ▲' : 'ดูรายวัน ▼'}
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={10} className="p-3 bg-[#FAF7F2] space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <div className="font-extrabold text-stone-800">
+                                📅 รายละเอียดวันทำงานจริงของ {row.employee.fullName} ({row.employee.nickname || '-'}):
+                                <span className="ml-2 text-emerald-700">เต็มวัน {fullDays} วัน</span>
+                                {eveCovers > 0 && (
+                                  <span className="ml-2 text-indigo-700">
+                                    • กะเย็นวันหยุด B2 {eveCovers} กะ (+฿{(eveCovers * 250).toLocaleString()})
+                                  </span>
+                                )}
+                                <span className="ml-2 text-stone-500">
+                                  • วันหยุด/ลา {dayOffList.length} วัน
+                                </span>
+                              </div>
+                            </div>
+
+                            {attList.length > 0 && (
+                              <div className="overflow-x-auto rounded-2xl border border-[#EBE4D8] bg-white">
+                                <table className="w-full text-left text-[11px] border-collapse">
+                                  <thead>
+                                    <tr className="bg-[#FAF5EF] border-b border-[#EBE4D8] text-stone-600 font-bold">
+                                      <th className="p-2">วันที่เข้างาน</th>
+                                      <th className="p-2">สาขา</th>
+                                      <th className="p-2">เวลาเข้า - ออก</th>
+                                      <th className="p-2">ประเภทกะ</th>
+                                      <th className="p-2">สถานะ</th>
+                                      <th className="p-2">หมายเหตุ</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#F1EBE2]">
+                                    {attList.map((att: any) => (
+                                      <tr
+                                        key={att.id}
+                                        className={
+                                          att.shiftType === 'DAY_OFF_EVENING'
+                                            ? 'bg-indigo-50/50'
+                                            : ''
+                                        }
+                                      >
+                                        <td className="p-2 font-mono font-bold whitespace-nowrap">
+                                          {att.dateStr}
+                                        </td>
+                                        <td className="p-2 font-bold text-stone-700">
+                                          {att.branchLabel}
+                                        </td>
+                                        <td className="p-2 font-mono whitespace-nowrap">
+                                          {att.clockInTime} - {att.clockOutTime || 'ยังไม่ลงออก'}
+                                        </td>
+                                        <td className="p-2">
+                                          <span
+                                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                              att.shiftType === 'DAY_OFF_EVENING'
+                                                ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                                                : 'bg-emerald-50 text-emerald-800'
+                                            }`}
+                                          >
+                                            {att.shiftType === 'DAY_OFF_EVENING'
+                                              ? '🌙 กะเย็นวันหยุด B2 (+250฿)'
+                                              : att.shiftType === 'FULL_DAY'
+                                              ? '☀️ เต็มวัน'
+                                              : att.shiftType}
+                                          </span>
+                                        </td>
+                                        <td className="p-2 font-bold">
+                                          {att.status}
+                                          {att.lateMinutes > 0 && (
+                                            <span className="ml-1 text-[10px] text-stone-400">
+                                              ({att.lateMinutes} น.)
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="p-2 text-stone-500">{att.notes || '-'}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
                               </div>
                             )}
-                        </>
-                      ) : (
-                        <span className="text-stone-300 font-normal">0</span>
+
+                            {dayOffList.length > 0 && (
+                              <div className="rounded-2xl border border-[#EBE4D8] bg-white p-2.5 text-[11px]">
+                                <div className="font-bold text-stone-700 mb-1.5">
+                                  🗓️ วันหยุด / ไม่ได้ลงเวลา ({dayOffList.length} วัน):
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {dayOffList.map((d: any) => (
+                                    <span
+                                      key={d.dateStr}
+                                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold ${
+                                        d.penaltyAmount > 0
+                                          ? 'bg-red-50 border-red-200 text-red-700'
+                                          : d.type === 'COMP_DAY_OFF'
+                                          ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                          : d.type === 'STORE_HOLIDAY'
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                          : 'bg-stone-50 border-stone-200 text-stone-600'
+                                      }`}
+                                    >
+                                      {d.dateStr} ({d.dayName}) — {d.reason}
+                                      {d.penaltyAmount > 0 ? ` [-฿${d.penaltyAmount}]` : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                    <td className="p-2.5 text-right font-bold text-red-600">
-                      {row.totalWeekendDeduction > 0
-                        ? `-฿${row.totalWeekendDeduction.toLocaleString()}`
-                        : '0'}
-                    </td>
-                    <td className="p-2.5 text-right font-black text-stone-900">
-                      ฿{row.totalNetPay.toLocaleString()}
-                    </td>
-                  </tr>
-                ))}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>

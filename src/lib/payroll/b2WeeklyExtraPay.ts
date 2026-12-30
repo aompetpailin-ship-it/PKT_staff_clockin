@@ -2,12 +2,12 @@
  * Branch B2 (Thepharak) weekly extra-workday & day-off evening shift pay calculator.
  *
  * Confirmed PKT B2-only rules:
- * - Applies strictly to active/historical FULL_TIME STAFF whose home branch is B2 (excludes MANAGER, PART_TIME, and roaming B1 staff).
- * - Week cycle: ISO Monday–Sunday, attributed to the month containing the week's Sunday (prevents cross-month double-counting).
- * - When an eligible B2 staff works all 7 days of an ISO week (no full day off):
- *     - All 7 days full shift -> +450 THB (FULL_7TH_DAY)
- *     - Includes a B2 day-off evening shift (`shiftType === 'DAY_OFF_EVENING'`, 16:00-16:15) -> +250 THB (EVENING_7TH_DAY)
- * - Fewer than 7 days worked in a week -> 0 THB.
+ * - Applies strictly to FULL_TIME STAFF whose home branch is B2 (excludes MANAGER, PART_TIME, and roaming B1 staff).
+ * - Day-off evening cover shift (`shiftType === 'DAY_OFF_EVENING'`, 16:00-16:15 at B2):
+ *     - Pays +250 THB in the month of that shift (`EVENING_7TH_DAY`), including during holiday/cross-year weeks (e.g. Dec 28 in W53).
+ * - Full 7-day ISO week (Monday–Sunday, attributed to the month containing Sunday):
+ *     - Works all 7 distinct days with NO `DAY_OFF_EVENING` shift -> +450 THB (`FULL_7TH_DAY`).
+ *     - If the week contains a `DAY_OFF_EVENING` shift, it does NOT also pay +450 THB (no double-counting).
  */
 
 export const B2_SEVENTH_DAY_FULL_PAY = 450;
@@ -17,6 +17,7 @@ export interface B2WeeklyExtraPayDetail {
   weekKey: string;
   mondayStr: string;
   sundayStr: string;
+  dateStr?: string;
   daysWorked: number;
   type: 'FULL_7TH_DAY' | 'EVENING_7TH_DAY';
   amount: number;
@@ -135,10 +136,17 @@ export function computeB2WeeklyExtraPay(params: {
     }
   >();
 
+  const eveningDatesInMonth = new Set<string>();
+
   for (const att of attendances) {
     if (!att.dateStr || att.dateStr.length < 10) continue;
     const bounds = getIsoWeekBounds(att.dateStr);
-    // Attribute each ISO week strictly to the month of its Sunday
+
+    if (att.shiftType === 'DAY_OFF_EVENING' && att.dateStr.slice(0, 7) === monthYear) {
+      eveningDatesInMonth.add(att.dateStr);
+    }
+
+    // Track ISO weeks whose Sunday falls in `monthYear` for 7-full-day +450 THB check
     if (bounds.sundayStr.slice(0, 7) !== monthYear) continue;
 
     let bucket = weeks.get(bounds.weekKey);
@@ -161,39 +169,45 @@ export function computeB2WeeklyExtraPay(params: {
   let full7thDayWeeks = 0;
   let evening7thDayWeeks = 0;
 
+  // 1. Full 7-day weeks without DAY_OFF_EVENING -> +450 THB
   const sortedWeeks = Array.from(weeks.values()).sort((a, b) =>
     a.mondayStr.localeCompare(b.mondayStr)
   );
-
   for (const w of sortedWeeks) {
-    if (w.uniqueDates.size < 7) continue;
-
-    if (w.hasDayOffEvening) {
-      evening7thDayWeeks += 1;
-      totalPay += B2_DAY_OFF_EVENING_PAY;
-      details.push({
-        weekKey: w.weekKey,
-        mondayStr: w.mondayStr,
-        sundayStr: w.sundayStr,
-        daysWorked: w.uniqueDates.size,
-        type: 'EVENING_7TH_DAY',
-        amount: B2_DAY_OFF_EVENING_PAY,
-        label: 'กะเย็นวันหยุด B2 (วันที่ 7)',
-      });
-    } else {
-      full7thDayWeeks += 1;
-      totalPay += B2_SEVENTH_DAY_FULL_PAY;
-      details.push({
-        weekKey: w.weekKey,
-        mondayStr: w.mondayStr,
-        sundayStr: w.sundayStr,
-        daysWorked: w.uniqueDates.size,
-        type: 'FULL_7TH_DAY',
-        amount: B2_SEVENTH_DAY_FULL_PAY,
-        label: 'ทำงานเต็มวันครบ 7 วัน/สัปดาห์ (B2)',
-      });
-    }
+    if (w.uniqueDates.size < 7 || w.hasDayOffEvening) continue;
+    full7thDayWeeks += 1;
+    totalPay += B2_SEVENTH_DAY_FULL_PAY;
+    details.push({
+      weekKey: w.weekKey,
+      mondayStr: w.mondayStr,
+      sundayStr: w.sundayStr,
+      daysWorked: w.uniqueDates.size,
+      type: 'FULL_7TH_DAY',
+      amount: B2_SEVENTH_DAY_FULL_PAY,
+      label: 'ทำงานเต็มวันครบ 7 วัน/สัปดาห์ (B2)',
+    });
   }
+
+  // 2. B2 day-off evening shifts in this month -> +250 THB each
+  const sortedEveningDates = Array.from(eveningDatesInMonth).sort();
+  for (const dStr of sortedEveningDates) {
+    const bounds = getIsoWeekBounds(dStr);
+    const weekBucket = weeks.get(bounds.weekKey);
+    evening7thDayWeeks += 1;
+    totalPay += B2_DAY_OFF_EVENING_PAY;
+    details.push({
+      weekKey: bounds.weekKey,
+      mondayStr: bounds.mondayStr,
+      sundayStr: bounds.sundayStr,
+      dateStr: dStr,
+      daysWorked: weekBucket?.uniqueDates.size ?? 1,
+      type: 'EVENING_7TH_DAY',
+      amount: B2_DAY_OFF_EVENING_PAY,
+      label: `กะเย็นวันหยุด B2 (${dStr})`,
+    });
+  }
+
+  details.sort((a, b) => (a.dateStr || a.mondayStr).localeCompare(b.dateStr || b.mondayStr));
 
   return {
     totalPay,
